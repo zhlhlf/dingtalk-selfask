@@ -11,7 +11,7 @@ import threading
 import time
 
 from selfask_config import (TASK_HARD_LIMIT, PROGRESS_EVERY, POLL_INTERVAL,
-                            MAX_CONCURRENCY, UNATTENDED_NOTE, RESET_CMDS,
+                            MAX_CONCURRENCY, LEGACY_NOTE_PREFIX, RESET_CMDS,
                             STOP_CMDS, HIS_SHOW)
 from selfask_util import log, human_dur, _hhmm, short_skey
 from selfask_state import (thread_get, thread_put, thread_ensure, thread_alloc,
@@ -94,7 +94,7 @@ def _run_thread(conv_id, n, question, mid, groups):
         base_ts = int((before or {}).get("last_ts") or 0)
         thread_put(conv_id, n, base_ts=base_ts)
 
-        info, err = session_send(skey, UNATTENDED_NOTE + question)
+        info, err = session_send(skey, question)
         if not info:
             log("thread send fail n=%d %s" % (n, err))
             t_reply(n, conv_id, mid, "线程会话%d 启动失败：%s" % (n, (err or "")[:300]),
@@ -237,9 +237,9 @@ def slash_thread(conv_id, n, skey, raw, mid, groups):
     为什么不维护命令白名单：OpenClaw 自带几十条斜杠命令，还在增加，逐个枚举
     永远追不上。这里只按「是不是 / 开头」分流，命令本身交给网关认。
 
-    为什么必须裸发：投普通任务时正文前面拼了 UNATTENDED_NOTE（首条与 push 同一行），而斜杠命令只有
-    位于整条消息开头才被识别，加了前缀就退化成普通对话内容（`aa1 /new` 连发
-    三次都没重置，就是这么来的）。
+    为什么必须裸发：斜杠命令只有**位于整条消息开头**才被识别，任何前缀都会
+    让它退化成普通对话内容（2026-10-23 `aa1 /new` 连发三次都没重置，就是
+    当时每条消息都拼了无人值守前缀导致的）。
 
     例外有两族（都有实测依据，不是猜的）：
     - reset 家族：`/new` 走 chat.send 会被网关拒（不是这个会话的 owner），
@@ -319,30 +319,25 @@ def _same_skey(a, b):
 
 
 def _his_text(m):
-    """把一条历史消息压成一行可读文本（剥掉无人值守前缀）。"""
-    text = _msg_text(m) or ""
-    if text.startswith(UNATTENDED_NOTE.strip()):
-        text = text[len(UNATTENDED_NOTE.strip()):].lstrip()
+    """把一条历史消息压成一行可读文本（剥掉历史遗留的无人值守前缀）。"""
+    text = _strip_note(_msg_text(m) or "")
     text = " ".join(text.split())
     return text
 
 
 def _strip_note(text):
-    """剥掉无人值守前缀，保留正文换行（fork 回显原文时用）。
+    """剥掉历史遗留的 `[无人值守] …` 前缀，保留正文换行。
 
-    `/his` 自己走 `_his_text` 已经把前缀去掉了，但 `/fork` 回显的是网关
-    返回的 `editorText`，是**原始**消息，还带着 `[无人值守] …` 那段。用户
-    2026-10-29 实测看到两边不一致，所以这里统一剥一遍。
+    2026-12-18 起新消息不再注入该前缀，但老会话里的消息还带着，`/his` 与
+    `/fork`（回显网关原文 `editorText`）都走这里统一剥掉，两边才一致。
     """
     body = (text or "").strip()
-    note = UNATTENDED_NOTE.strip()
-    if body.startswith(note):
-        return body[len(note):].lstrip()
-    if body.startswith("[无人值守]"):
-        # 前缀措辞改过时退化处理：丢掉开头的提示段（到第一个空行）
-        parts = body.split("\n\n", 1)
-        if len(parts) == 2 and parts[1].strip():
-            return parts[1].lstrip()
+    if not body.startswith(LEGACY_NOTE_PREFIX):
+        return body
+    # 丢掉开头的提示段（到第一个空行）；没有空行说明整条就是提示词，退回原文
+    parts = body.split("\n\n", 1)
+    if len(parts) == 2 and parts[1].strip():
+        return parts[1].lstrip()
     return body
 
 
@@ -863,9 +858,8 @@ def _gateway_msg_id(m):
 def reset_thread(conv_id, n, skey, mid, groups):
     """`aaN /new`：真正重置线程 N 的会话，而不是把 `/new` 当正文发进去。
 
-    为什么不能在 session_send 里直接发 `/new`：投给 gateway 的正文前面拼了
-    UNATTENDED_NOTE，而斜杠命令必须**位于整条消息开头**才被识别，加了前缀就
-    退化成普通正文。2026-10-23 实测 `aa1 /new` 连发三次都没重置，还白白
+    为什么不能在 session_send 里直接发 `/new`：斜杠命令必须**位于整条消息
+    开头**才被识别，加了前缀就退化成普通正文。2026-10-23 实测 `aa1 /new` 连发三次都没重置，还白白
     steer 进原会话把上下文又搅了一遍。所以这里走 gateway 的 sessions.reset。
     """
     st, _ = session_state(skey)
@@ -1048,7 +1042,7 @@ def push_thread(conv_id, n, question, mid, groups):
                    "线程会话%d 的问题没交上去（%s），按普通消息继续。"
                    % (n, (err or "")[:160]), groups, "-qfail")
 
-    info, err2 = session_send(skey, UNATTENDED_NOTE + question, steer=busy)
+    info, err2 = session_send(skey, question, steer=busy)
     if not info:
         t_reply(n, conv_id, mid,
                    "线程会话%d push 失败：%s" % (n, (err2 or "")[:300]),

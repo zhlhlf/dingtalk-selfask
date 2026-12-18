@@ -87,14 +87,12 @@ BACKFILL_BOOT_WINDOW = int(os.environ.get("SELFASK_BACKFILL_BOOT_WINDOW", "1800"
 # 钉钉接口的 --start/--end 按 UTC+8 解释，本机时区不一定是 UTC+8，故显式换算。
 DD_TZ_OFFSET = 8 * 3600
 
-# 无人值守约定：这条链路没有人在线，问题发出去也没人接。
-# 2026-10-27 用户定的口径：要我做选择时**用文字问、停下来等回复**，不要 ask_user。
-# 这种做法在 daemon 上天然成立：模型停轮 → monitor 把这段文字当终稿发到钉钉 →
-# 线程转 idle（会话历史保留）→ 用户 `aaN <答案>` push 就是同一会话的新一轮。
-# 顺带绕开 ask_user 的硬限制（网关要求 verified profile，CLI 起的 run 没有）。
-# 首条与 push 共用一行：压缩会吃掉早期消息，每次重申一次才稳。
-UNATTENDED_NOTE = ("[无人值守] 需要我做选择时，直接回复文字：列出选项+你的建议，"
-                   "然后停下等我回复，不要用 ask_user。\n\n")
+# 无人值守约定的历史包袱：
+# 2026-10-27 用户定了「要我做选择时用文字问、停下来等回复，不要 ask_user」，
+# 当时是把它拼在每条消息前面（首条与 push 共用一行）来压住 ask_user。
+# 2026-12-18 用户明确要求**去掉这条每条都带的前缀提示词**，所以正文不再注入；
+# 规则本身留在 agent 侧（AGENTS/KB），这里只保留老消息的识别串，供剥前缀兜底。
+LEGACY_NOTE_PREFIX = "[无人值守]"
 
 SPILL_DIR = os.path.join(BASE, "spill")
 # `gateway call --params` 是把 JSON 当命令行参数传的，Linux 对单个参数有硬上限

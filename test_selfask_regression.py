@@ -103,10 +103,15 @@ Q2 = {"id": "q2", "expiresAtMs": 0, "questions": [
     {"questionId": "a", "header": "A", "question": "甲", "options": []},
     {"questionId": "b", "header": "B", "question": "乙", "options": []}]}
 assert set(th._plain_answers(Q2, "都行").keys()) == {"a", "b"}
-# 提示词只剩一行，且不再提 ask_user（2026-10-27 起 ask_user 在 dthread 直接报错）
-from selfask_config import UNATTENDED_NOTE
-assert "不要用 ask_user" in UNATTENDED_NOTE and "停下等我回复" in UNATTENDED_NOTE
-assert UNATTENDED_NOTE.count("\n") == 2 and len(UNATTENDED_NOTE.encode()) < 300
+# 2026-12-18：不再往每条消息前面拼「[无人值守] …」提示词（用户要求去掉）
+from selfask_config import LEGACY_NOTE_PREFIX
+assert LEGACY_NOTE_PREFIX == "[无人值守]"
+_src = open("src/selfask_threads.py", encoding="utf-8").read()
+assert "UNATTENDED_NOTE" not in _src, "必须彻底停止注入无人值守前缀"
+assert "session_send(skey, question" in _src
+# 老会话里的前缀仍要剥干净（/his 与 /fork 回显一致）
+assert th._strip_note("[无人值守] 提示段。\n\n正文第一行\n第二行") == "正文第一行\n第二行"
+assert th._strip_note("普通正文") == "普通正文"
 
 # 5.1) 短 key 只剥 `agent:<id>:`，不能把 `dashboard:<uuid>` 削成 uuid
 #      （2026-11-05 bug：用户复制 aa0/UI 里的 uuid 去 /fork，网关解析成
