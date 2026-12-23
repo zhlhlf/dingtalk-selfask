@@ -74,7 +74,10 @@
 - 共享配置：`selfask_config.py`。常量、环境变量、开关、代理过滤、二进制路径；不依赖任何模块。
 - 小工具：`selfask_util.py`。日志、子进程、时间格式化、连接状态记录（`CONN`）。
 - 状态持久化：`selfask_state.py`。`ThreadStore` 负责 `threads.json` 的首次合盘、原子保存、稳定 key 与线程号分配；`seen.json` 与消息去重 `Store` 也在这里。
-- Gateway 会话层：`selfask_gateway.py`。RPC 调用、会话读写（`session_state` / `session_send`）、abort→reset 兑底、斜杠回显收取（`await_reply`）。
+- 运行时选择：`selfask_runtime.py`。按 `SELFASK_RUNTIME`（默认 `openclaw`）解析并初始化适配器；别名 `open-claw` / `oc` 也认。
+- 会话接口门面：`selfask_gateway.py`。对上层保持统一函数签名，内部转发到选中的运行时适配器。
+- OpenClaw 适配器：`selfask_runtime_openclaw.py`。RPC 调用、会话读写（`session_state` / `session_send`）、abort→reset 兑底、历史/分叉/问题接口、斜杠回显收取（`await_reply`）。
+- Hermes 适配器：`selfask_runtime_hermes.py`。接口预留，尚未实现；选中时初始化阶段明确报错。
 - 钉钉 I/O：`selfask_dingtalk.py`。发消息（含群 @ 占位符与幂等键）、长连接子进程、群表、旧监听清理。
 - 线程编排：`selfask_threads.py`。`aa` 线程生命周期、push/steer、slash 裸发与回显、reset、监控、本地状态文案；依赖上面全部。
 - 命令解析：`selfask_commands.py`。剥 @ 前缀与严格 `aa` / `aa0` / `aa<N>` / slash 解析；纯函数，无状态。
@@ -84,13 +87,13 @@
 - 运行日志：`selfask.log`；启动日志：`boot.log`
 - 状态：`threads.json`（线程表）、`seen.json`（已处理 message_id，最多 500 条）、`groups.json`（我所在群的 conversationId 缓存）
 
-依赖方向：`selfask.py → selfask_app.py → selfask_threads.py → {selfask_gateway.py, selfask_dingtalk.py, selfask_state.py} → {selfask_util.py, selfask_config.py}`；`selfask_commands.py` 独立。基础模块不反向导入上层，无循环依赖。
+依赖方向：`selfask.py → selfask_app.py → selfask_threads.py → {selfask_gateway.py → selfask_runtime.py → selfask_runtime_openclaw.py, selfask_dingtalk.py, selfask_state.py} → {selfask_util.py, selfask_config.py}`；`selfask_commands.py` 独立。基础模块不反向导入上层，无循环依赖。
 
 ## 依赖
 
 - `dws`（钉钉 CLI，v1.0.64 实测）：收消息（`event consume`）、发消息（`chat message send`）、查历史（`chat +chat-messages`）全靠它
 - 已登录的 dws profile（`dws profile list` 有 active，且能 `dws contact user search`）
-- OpenClaw gateway（`openclaw gateway call chat.send / chat.history / sessions.reset`）
+- 默认运行时 OpenClaw gateway（`openclaw gateway call chat.send / chat.history / sessions.reset`）；换 Hermes 时实现 `selfask_runtime_hermes.py` 即可
 - Python 3.9+，只用标准库，无第三方依赖
 
 配置都在仓库根的 `.env`（从 `.env.example` 复制），详见下一节。
@@ -111,6 +114,20 @@
 - 本人 userId / corpId / dws profile：同上，`dws profile list` 直接给
 - 本人姓名：用于剥掉群聊里的 `@名字` 前缀
 
+## 运行时适配器
+
+钉钉层不直接认识 OpenClaw：它只调用 `selfask_gateway` 的统一接口，实际运行时由
+`selfask_runtime.get_runtime()` 按配置初始化。默认 `openclaw`，以后接 Hermes 只需
+实现 `selfask_runtime_hermes.HermesRuntime` 并把 `SELFASK_RUNTIME` 指过去。
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `SELFASK_RUNTIME` | `openclaw` | `openclaw`（含 `open-claw` / `oc` 别名）或 `hermes`（预留） |
+
+加新运行时的步骤：在 `selfask_runtime.ADAPTERS` 登记模块+类，适配器实现
+`selfask_gateway.INTERFACE` 里的同名函数/方法（`session_send`、`session_state`、
+`history_all`、`fork_at_message`、`question_pending` 等）。上层代码不改。
+
 ## 架构
 
 ```
@@ -127,7 +144,7 @@ dws event consume ──► selfask_app：解析 → 路由（本地判定，不
 threads.json（线程账本：state / run / last_msg / preview / 计数）
   │
   ▼
-OpenClaw gateway  chat.send ──► 线程会话 agent:main:dthread-<hash>
+运行时适配器（默认 OpenClaw）  chat.send ──► 线程会话 agent:main:dthread-<hash>
   │                                   │ 跑任务、调工具、改文件
   │                                   ▼
   └─ monitor 每 20s 轮询 chat.history（hasActiveRun + 本轮新正文）
@@ -147,7 +164,10 @@ send_reply → dws chat message send（群：--conversation-id + @占位符；�
 | `selfask_app.py` | 事件循环、命令路由、消息去重、补拉、网关健康自检 |
 | `selfask_commands.py` | 命令解析（`aa` / `aa0` / `aaN` / `aaN 正文` / 斜杠；`/fork` 在 threads 层） |
 | `selfask_threads.py` | 线程生命周期：起跑、push/steer、监控、超时、重置、aa 面板文案 |
-| `selfask_gateway.py` | 封装 `chat.send` / `chat.history` / `sessions.abort|reset`，以及本轮正文与工具名提取 |
+| `selfask_runtime.py` | 运行时注册表与选择（`SELFASK_RUNTIME`，默认 openclaw） |
+| `selfask_gateway.py` | 统一会话接口门面，转发到选中的适配器 |
+| `selfask_runtime_openclaw.py` | OpenClaw 实现：`chat.send` / `chat.history` / `sessions.*` / 问题接口 |
+| `selfask_runtime_hermes.py` | Hermes 适配器预留（未实现时启动即报错） |
 | `selfask_dingtalk.py` | 收发：`event consume` 解析、`chat message send` 分片发送、@ 占位符 |
 | `selfask_state.py` | `threads.json` 持久化，多进程安全合并 |
 | `selfask_util.py` | 日志、时长格式化等小工具 |

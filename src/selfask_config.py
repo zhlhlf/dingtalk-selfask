@@ -65,6 +65,10 @@ GROUPS_CACHE = os.path.join(BASE, "groups.json")
 THREADS = os.path.join(BASE, "threads.json")
 THREAD_PREFIX = "dthread-"
 
+# 运行时适配器：默认 openclaw；可选 hermes（适配器预留）。由 selfask_runtime
+# 统一解析（也接受 open-claw/oc 别名），空值回落 openclaw。
+RUNTIME = (os.environ.get("SELFASK_RUNTIME") or "openclaw").strip().lower()
+
 TASK_HARD_LIMIT = int(os.environ.get("SELFASK_TASK_HARD_LIMIT",
                                      os.environ.get("SELFASK_AGENT_TIMEOUT", "7200")))  # 子任务硬上限，默认 2h
 PROGRESS_EVERY = int(os.environ.get("SELFASK_PROGRESS_EVERY", "300"))      # 每 5 分钟报一次进度

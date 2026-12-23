@@ -188,5 +188,40 @@ finally:
      th._number_items) = _orig
 assert ("at", "e3") in calls and ("whole",) not in calls, calls
 
+# 8) 运行时适配器：默认 openclaw、可解析别名、Hermes 预留明确报错、
+#    门面按统一接口转发到选中的适配器（真实网关调用在下面用桩替换）。
+import selfask_gateway as gw
+import selfask_runtime as rt
+import selfask_runtime_openclaw as oc
+
+rt.reset_runtime_cache()
+assert rt.available_runtimes() == ("openclaw", "hermes")
+assert rt.resolve_runtime_name() == "openclaw"
+assert rt.resolve_runtime_name(" open-claw ") == "openclaw"
+assert rt.resolve_runtime_name("Hermes") == "hermes"
+adapter = rt.get_runtime()
+assert isinstance(adapter, oc.OpenClawRuntime)
+assert rt.get_runtime() is adapter, "同一进程应复用已初始化的适配器"
+for name in gw.INTERFACE:
+    assert callable(getattr(adapter, name)), name
+saved_history_raw = oc.history_raw
+try:
+    oc.history_raw = lambda skey, limit=60: [{"id": "probe"}]
+    assert gw.history_raw("dthread-probe") == [{"id": "probe"}]
+finally:
+    oc.history_raw = saved_history_raw
+try:
+    rt.get_runtime("hermes")
+    raise AssertionError("Hermes 适配器尚未实现，初始化应明确报错")
+except rt.RuntimeAdapterError as e:
+    assert "Hermes" in str(e)
+try:
+    rt.resolve_runtime_name("不存在")
+    raise AssertionError("未知运行时必须报错")
+except rt.RuntimeAdapterError as e:
+    assert "openclaw" in str(e) and "hermes" in str(e)
+rt.reset_runtime_cache()
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
-      "latest_thread, question-forward + plain answers, absolute numbering")
+      "latest_thread, question-forward + plain answers, absolute numbering, "
+      "runtime adapter selection")
