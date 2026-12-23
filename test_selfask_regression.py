@@ -140,5 +140,53 @@ try:
 finally:
     th.his_put, th.HIS_SHOW = _saved_put, _saved_show
 
+# 7) 带编号 /fork 选中的是最后一条（或者之后又来了新消息）：不再回提示，
+#    选中的确实是最后一条就直接整段复制；有新消息就切在新消息之前
+_orig = (th.thread_get, th.thread_put, th.session_state, th.his_get,
+         th._collect_items, th.fork_thread, th.fork_at_message, th.t_reply,
+         th._number_items)
+calls = []
+try:
+    th.thread_get = lambda c, n: {"state": "idle"}
+    th.thread_put = lambda *a, **k: None
+    th._number_items = lambda sk, items: ([], 0)
+    th.session_state = lambda k: ({}, None)
+    th.his_get = lambda sk, idx: ({"n": 2, "id": "e2",
+                                   "key": "agent:main:dthread-src"}
+                                  if int(idx) == 2 else None)
+    th._collect_items = lambda sk: ([{"id": "e1"}, {"id": "e2"}], True)
+    th.fork_thread = lambda c, n, sk, arg, mid, groups: calls.append(("whole", arg))
+    th.fork_at_message = lambda sk, mid_: ({"key": "k-new"}, None)
+    th.t_reply = lambda *a, **k: calls.append(("reply",) + a[:4])
+    th.fork_at_index_thread("c", 1, "agent:main:dthread-dst",
+                            "dthread-src", 2, "m", {})
+finally:
+    (th.thread_get, th.thread_put, th.session_state, th.his_get,
+     th._collect_items, th.fork_thread, th.fork_at_message, th.t_reply,
+     th._number_items) = _orig
+assert calls == [("whole", "agent:main:dthread-src")], calls
+
+calls = []
+try:
+    th.thread_get = lambda c, n: {"state": "idle"}
+    th.thread_put = lambda *a, **k: None
+    th._number_items = lambda sk, items: ([], 0)
+    th.session_state = lambda k: ({}, None)
+    th.his_get = lambda sk, idx: ({"n": 2, "id": "e2",
+                                   "key": "agent:main:dthread-src"}
+                                  if int(idx) == 2 else None)
+    th._collect_items = lambda sk: ([{"id": "e1"}, {"id": "e2"}, {"id": "e3"}], True)
+    th.fork_thread = lambda *a, **k: calls.append(("whole",))
+    th.fork_at_message = lambda sk, mid_: (calls.append(("at", mid_)) or
+                                            ({"key": "k-new"}, None))
+    th.t_reply = lambda *a, **k: calls.append(("reply",))
+    th.fork_at_index_thread("c", 1, "agent:main:dthread-dst",
+                            "dthread-src", 2, "m", {})
+finally:
+    (th.thread_get, th.thread_put, th.session_state, th.his_get,
+     th._collect_items, th.fork_thread, th.fork_at_message, th.t_reply,
+     th._number_items) = _orig
+assert ("at", "e3") in calls and ("whole",) not in calls, calls
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering")

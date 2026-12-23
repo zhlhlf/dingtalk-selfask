@@ -801,15 +801,20 @@ def fork_at_index_thread(conv_id, n, skey, source, index, mid, groups):
     # 语义：**保留**选中的那条，切在它之后（与 /rewind 对齐，用户 2026-10-29
     # 纠正「选择的编号那条也要保留」）。网关只能在 user 消息之前剪，所以真正
     # 下刀的是下一条 user 消息。
-    nxt = his_get(source, index + 1)
-    if not nxt:
-        t_reply(n, conv_id, mid,
-                   "第 %d 条已经是最后一条，分叉等于整段复制。"
-                   "用 `aa%d /fork %s`（不带编号）即可。"
-                   % (index, n, _short_skey(source)), groups, "-fork-last")
-        return
     # 编号表里记着完整 key：用户只抄短 key 也能分叉
     source = item.get("key") or source
+    nxt = his_get(source, index + 1)
+    if not nxt:
+        # 选中的是最后一条时，分叉等于整段复制，直接执行整段 fork（用户
+        # 2026-12-23 要求：别再回「已经是最后一条」让用户重发）。编号是之前
+        # /his 落盘的，期间可能又多了消息，先按当前历史确认一次。
+        items, _complete = _collect_items(source)
+        ids = [it.get("id") for it in items]
+        pos = ids.index(item.get("id")) if item.get("id") in ids else -1
+        if pos < 0 or pos >= len(items) - 1:
+            fork_thread(conv_id, n, skey, source, mid, groups)
+            return
+        nxt = items[pos + 1]
     info, err = fork_at_message(source, nxt["id"])
     if not info:
         t_reply(n, conv_id, mid,
