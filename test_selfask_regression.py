@@ -222,6 +222,35 @@ except rt.RuntimeAdapterError as e:
     assert "openclaw" in str(e) and "hermes" in str(e)
 rt.reset_runtime_cache()
 
+# 9) 补拉批次必须按时间正序派发：钉钉 list-all 时间倒序，2026-12-24 修
+#    同一会话连发两条时「后发的先投递」的 bug。
+import selfask_app as _app
+_saved_run, _saved_hi, _saved_oid = _app.run, _app.handle_incoming, _app.SELF_OID
+_order = []
+try:
+    _app.SELF_OID = "me"
+    _app.run = lambda *a, **k: (0, json.dumps({"result": {"conversationMessagesList": [
+        {"conversationId": "cid1", "messages": [
+            {"messageId": "m-new", "senderOpenDingTalkId": "me",
+             "createTime": "2026-12-24 10:00:03", "text": "aa1 新"},
+            {"messageId": "m-b", "senderOpenDingTalkId": "me",
+             "createTime": "2026-12-24 10:00:02", "text": "aa1 中"},
+            {"messageId": "m-old", "senderOpenDingTalkId": "me",
+             "createTime": "2026-12-24 10:00:01", "text": "aa1 旧"},
+        ]},
+        {"conversationId": "cid2", "messages": [
+            {"messageId": "m-c2", "senderOpenDingTalkId": "me",
+             "createTime": "2026-12-24 10:00:00", "text": "aa2 更旧"},
+        ]},
+    ]}}), "")
+    _app.handle_incoming = lambda store, groups, mid, conv, content, src: _order.append(mid)
+    class _Store:
+        set = set()
+    assert _app._backfill_once(_Store(), {}, 120) == 4
+finally:
+    _app.run, _app.handle_incoming, _app.SELF_OID = _saved_run, _saved_hi, _saved_oid
+assert _order == ["m-c2", "m-old", "m-b", "m-new"], _order
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")

@@ -234,6 +234,7 @@ send_reply → dws chat message send（群：--conversation-id + @占位符；�
 - **websocket 走代理必失败**：本机 HTTP_PROXY/HTTPS_PROXY 指向 127.0.0.1:37441，个人 Stream 长连接报 `dial websocket: network error` 无限重连。启动子进程时必须去掉 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NODE_USE_ENV_PROXY/NO_PROXY`（脚本内 `ENV` 已过滤），普通 HTTP 命令（send/list/groups）走代理反而正常。
 - **openclaw 不在非交互 PATH 里**：`which openclaw` 指向 `/root/.openclaw/tmp/agent-cli/openclaw`（wrapper），但普通 PATH 里没有。脚本里硬编码该路径 + `shutil.which` 兜底，否则 `FileNotFoundError: openclaw`。
 - **watchdog 匹配要宽松**：用 `pgrep -f "python3 (.*/)?selfask\.py"`，否则相对路径启动的实例和绝对路径启动的实例互不识别，会跑出两个守护进程、重复回答。
+- **补拉批次要按时间正序派发**：`dws chat message list-all` 返回的时间是**倒序**（新的在前），同一会话连发两条时直接遍历会把后发的先投出去。`_backfill_once` 先收集再按 `createTime` 升序稳定排序（同一秒保持接口原顺序），再逐条 `handle_incoming`。
 - 用 `setsid nohup ... < /dev/null` 脱离会话，避免被 exec 会话结束带走。
 
 ## 并发模型

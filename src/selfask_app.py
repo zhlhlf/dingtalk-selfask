@@ -176,7 +176,10 @@ def _backfill_once(store, groups, window):
     except Exception as e:
         log("backfill: parse fail %r" % e)
         return None
-    fresh = 0
+    # 钉钉 list-all 是**时间倒序**（新的在前）；照原顺序直接派发会让同一会话里
+    # 先发的后投、后发的先投。这里先攒成一批，按 createTime 升序（旧的在前）
+    # 稳定排序后再逐条派发；同一秒内保持接口原顺序（实测为先后顺序）。
+    items = []
     for c in (data.get("result", {}).get("conversationMessagesList") or []):
         conv = c.get("conversationId") or c.get("openConversationId") or ""
         for m in (c.get("messages") or []):
@@ -186,8 +189,12 @@ def _backfill_once(store, groups, window):
             if not mid or mid in store.set:
                 continue
             content = m.get("text") or m.get("content") or ""
-            fresh += 1
-            handle_incoming(store, groups, mid, conv, content, "fill")
+            items.append((m.get("createTime") or "", conv, mid, content))
+    items.sort(key=lambda x: x[0])
+    fresh = 0
+    for _, conv, mid, content in items:
+        fresh += 1
+        handle_incoming(store, groups, mid, conv, content, "fill")
     return fresh
 
 
