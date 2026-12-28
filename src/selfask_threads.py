@@ -503,7 +503,7 @@ def fork_thread(conv_id, n, skey, arg, mid, groups):
         return
     # 用户抄来的 key 可能只是尾段（Control UI 的 uuid / `dashboard:…`），
     # 先归一到网关认得的完整 key 再判空、再当 parentSessionKey。
-    src_key, rerr = resolve_skey(source)
+    src_key, rerr, src_note = resolve_skey(source)
     if not src_key:
         t_reply(n, conv_id, mid,
                    "找不到会话 `%s`：%s。`aa0` 里的 key 可以直接复制，"
@@ -542,10 +542,14 @@ def fork_thread(conv_id, n, skey, arg, mid, groups):
                    groups, "-fork-srcfail")
         return
     if not scount:
+        if src_note == "unlisted":
+            why = "不在会话列表里（可能抄漏了字符），历史也是空的"
+        else:
+            why = "在网关里是空的"
         t_reply(n, conv_id, mid,
-                   "源会话 `%s` 在网关里是空的（key 已按会话列表核对过）。"
+                   "源会话 `%s` %s。"
                    "如果它其实有内容，把完整 key 或 Control UI 的会话 id 发我。"
-                   % _short_skey(source), groups, "-fork-empty")
+                   % (_short_skey(source), why), groups, "-fork-empty")
         return
 
     info, ferr = session_fork(source, skey)
@@ -561,11 +565,13 @@ def fork_thread(conv_id, n, skey, arg, mid, groups):
                forked_from=source, q_forwarded=None, q_deadline=0)
     log("thread fork n=%d src=%s session=%s"
         % (n, _short_skey(source), (info.get("sessionId") or "")[:12]))
+    filled = ("\n（你给的 key 少了末尾字符，已按前缀补全为 `%s`。）"
+              % _short_skey(source)) if src_note == "prefix" else ""
     t_reply(n, conv_id, mid,
                "线程会话%d 已%s，已复制 `%s` 的上下文；源会话没动。\n"
-               "接着发 `aa%d <正文>` 就在这份上下文上继续。"
+               "接着发 `aa%d <正文>` 就在这份上下文上继续。%s"
                % (n, "强制新开（原有上下文已替换）" if replaced else "新开",
-                  _short_skey(source), n), groups, "-fork")
+                  _short_skey(source), n, filled), groups, "-fork")
 
 
 def rewind_thread(conv_id, n, skey, arg, mid, groups):

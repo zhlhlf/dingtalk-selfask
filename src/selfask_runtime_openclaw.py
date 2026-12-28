@@ -576,7 +576,7 @@ def session_rows(limit=200, max_pages=5):
 
 
 def resolve_skey(source):
-    """把用户抄来的会话标识归一成网关认得的完整 key，返回 (key, err)。
+    """把用户抄来的会话标识归一成网关认得的完整 key，返回 (key, err, note)。
 
     2026-11-05 修：旧版把用户输入直接当 key 用，用户从 Control UI / `aa0`
     抄到 `fe85a6cb-…`（其实是 `agent:main:dashboard:fe85a6cb-…` 的尾段），
@@ -586,13 +586,18 @@ def resolve_skey(source):
     接受：完整 key、去掉 `agent:<id>:` 的 key（`dthread-x` / `dashboard:x` /
     `tui-x`）、以及 Control UI 显示的 sessionId（uuid）。找不到返回 (None, err)；
     列表本身拿不到时按字面 key 返回，交给 `history_count` 再判。
+
+    note："" 正常；"prefix" 表示给的 key 少了末尾字符，按唯一前缀补全
+    （2026-12-28 实测：`aa6 /fork agent:main:dashboard:…dbab` 末尾少了个
+    `3`，旧实现把它当完整 key 去查，报「源会话在网关里是空的」）；
+    "unlisted" 表示 key 不在会话列表里，按字面返回给调用方判空。
     """
     raw = (source or "").strip().strip("`'\"")
     if not raw:
-        return None, "key 是空的"
+        return None, "key 是空的", ""
     rows, lerr = session_rows()
     if rows is None:
-        return ("agent:main:" + raw if not raw.startswith("agent:") else raw), ""
+        return ("agent:main:" + raw if not raw.startswith("agent:") else raw), "", ""
     keys = [r.get("key") for r in rows if r.get("key")]
     if raw.startswith("agent:"):
         cands = [raw]
@@ -602,21 +607,39 @@ def resolve_skey(source):
                  "agent:main:tui-" + raw]
     for c in cands:
         if c in keys:
-            return c, ""
+            return c, "", ""
     # 按后缀匹配：`dashboard:<uuid>`、`<uuid>`、或跨 agent 的 `tui-x`
     hits = [k for k in keys if k.endswith(":" + raw)]
     if hits:
         if len(hits) > 1:
             by = {r.get("key"): (r.get("updatedAt") or 0) for r in rows}
             hits.sort(key=lambda k: by.get(k) or 0, reverse=True)
-        return hits[0], ""
+        return hits[0], "", ""
     sid = [r.get("key") for r in rows
            if (r.get("sessionId") or "") == raw and r.get("key")]
     if sid:
-        return sid[0], ""
+        return sid[0], "", ""
+    # 前缀补全：唯一命中才认；多个候选就报错让人写完整，不猜。
+    near = []
+    if len(raw) >= 8:
+        for k in keys:
+            tail = k.rsplit(":", 1)[-1]
+            if (k.startswith(raw)
+                    or k.startswith("agent:main:" + raw)
+                    or k.endswith(":" + raw)
+                    or tail.startswith(raw)):
+                if k not in near:
+                    near.append(k)
+    if len(near) == 1:
+        return near[0], "", "prefix"
+    if len(near) > 1:
+        shown = "、".join("`%s`" % k for k in near[:3])
+        more = " 等 %d 个" % len(near) if len(near) > 3 else ""
+        return None, "key 太短，前缀匹配到多个会话：%s%s，请写完整 key" % (
+            shown, more), ""
     if raw.startswith("agent:"):
-        return raw, ""          # 完整 key 但列表里没有（如已归档）：按字面试
-    return None, (lerr or "会话列表里没有 `%s`" % raw)
+        return raw, "", "unlisted"   # 完整 key 但列表里没有（如已归档）：按字面试
+    return None, (lerr or "会话列表里没有 `%s`" % raw), ""
 
 
 def question_pending(skey):

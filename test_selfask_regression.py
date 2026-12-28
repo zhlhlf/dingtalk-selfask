@@ -122,6 +122,36 @@ assert short_skey("dthread-x") == "dthread-x"
 assert short_skey("agent:main:dashboard:abc-123") == "dashboard:abc-123"
 assert short_skey("agent:ops:tui-9") == "tui-9"
 
+# 5.2) 抄漏末尾字符的 key 按唯一前缀补全（2026-12-28：`aa6 /fork
+#      agent:main:dashboard:…dbab` 少了末位 `3`，旧实现直接报「源会话是空的」）；
+#      多个候选不猜；列表里没有的 key 要标 unlisted，回执不能再说「已核对过」。
+import selfask_runtime_openclaw as _oc
+_saved_rows = _oc.session_rows
+try:
+    _rows = [
+        {"key": "agent:main:dashboard:78da7367-86a7-447d-a38b-03cb444dbab3",
+         "sessionId": "78da7367-86a7-447d-a38b-03cb444dbab3", "updatedAt": 2},
+        {"key": "agent:main:dashboard:abc111", "sessionId": "abc111",
+         "updatedAt": 1},
+        {"key": "agent:main:dashboard:abc222", "sessionId": "abc222",
+         "updatedAt": 3},
+    ]
+    _oc.session_rows = lambda *a, **k: (_rows, "")
+    _k, _e, _n = _oc.resolve_skey(
+        "agent:main:dashboard:78da7367-86a7-447d-a38b-03cb444dbab")
+    assert (_k, _e, _n) == (
+        "agent:main:dashboard:78da7367-86a7-447d-a38b-03cb444dbab3", "",
+        "prefix"), (_k, _e, _n)
+    _k, _e, _n = _oc.resolve_skey("agent:main:dashboard:78da7367-86a7-447d-a38b-03cb444dbab3")
+    assert (_k, _e, _n) == (
+        "agent:main:dashboard:78da7367-86a7-447d-a38b-03cb444dbab3", "", "")
+    _k, _e, _n = _oc.resolve_skey("agent:main:dashboard:abc")
+    assert _k is None and _n == "" and "多个会话" in _e, (_k, _e, _n)
+    _k, _e, _n = _oc.resolve_skey("agent:main:nope-xyz")
+    assert (_k, _e, _n) == ("agent:main:nope-xyz", "", "unlisted"), (_k, _e, _n)
+finally:
+    _oc.session_rows = _saved_rows
+
 # 6) 编号必须按**整条活跃分支**的全量序号（2026-10-30 修的 bug）：
 #    用户那 5 条其实是会话第 12–16 条，老代码按「最近窗口」重新从 1 数，
 #    /rewind 之后窗口一滑，编号全变，看着像没生效。
