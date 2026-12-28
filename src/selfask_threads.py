@@ -157,6 +157,17 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
             last_report = now
 
         st, err = session_state(skey, since_ms=base_ts)
+        # 活跃 run 换人了：`sessions_yield` / 后台进程退出会让同一会话由
+        # 新的 run 接着跑（continuation），runId 不再是我们最初锁的那一个。
+        # 不跟着切，终稿会被 run_id 过滤掉，回执变成「跑完了但没拿到正文」
+        # （2026-12-28 19:43 实测：yield 后续跑 run 51235a4c 的终稿丢了）。
+        runs_now = list((st or {}).get("active_runs") or [])
+        if (st and st.get("active") and runs_now
+                and run_id and run_id not in runs_now):
+            log("thread monitor switch n=%d run %s -> %s"
+                % (n, run_id[:12], runs_now[0][:12]))
+            run_id = runs_now[0]
+            thread_put(conv_id, n, run=run_id)
         # 只认本轮 run 的正文；没有 run_id 就退回全部（兼容历史记录）
         texts = list((st or {}).get("texts") or [])
         mine = [t for t in texts if not run_id or (t.get("run") or "") == run_id]

@@ -238,6 +238,7 @@ send_reply → dws chat message send（群：--conversation-id + @占位符；�
 - **补拉批次要按时间正序派发**：`dws chat message list-all` 返回的时间是**倒序**（新的在前），同一会话连发两条时直接遍历会把后发的先投出去。`_backfill_once` 先收集再按 `createTime` 升序稳定排序（同一秒保持接口原顺序），再逐条 `handle_incoming`。
 - 用 `setsid nohup ... < /dev/null` 脱离会话，避免被 exec 会话结束带走。
 - **后台进程唤醒的续跑要补挂 monitor（2026-12-28 修，丢回复）**：模型在任务里起的 `exec`/`process` 后台进程退出时，网关会自动唤醒同一会话续跑一轮 continuation，这一轮不是 `chat.send` 起的，旧版没有任何 monitor 在看；`aa4` push 撞上它时又因为会话 `hasActiveRun=true` 走了「正跑着 steer」分支，`threads.json` 仍停在 idle，终稿没人转发（19:23 的 `aa4` 提问、19:28 的模型回复整条丢）。修法：`session_state` 带 `activeRunIds`；`push_thread` 发现「会话 active 但账本非 running」时先标 running 并用活跃 runId 起 monitor；补拉主循环每轮调 `adopt_active_runs()` 巡检 `sessions.list`，把 idle 但 `hasActiveRun` 的线程（近 1h 有活动）补挂 monitor，回执 tag 加 `-c<run>` 后缀避免撞同一 mid 的上一轮幂等键。
+- **同一会话内 run 会被换掉（2026-12-28 修，no-text）**：`sessions_yield` 或后台进程退出续跑时，活跃 run 的 runId 会从 `dthr-…` 变成新的 continuation runId；monitor 只认最初锁的 runId，终稿全被过滤掉，回执变成「跑完了（10m29s），但没拿到正文输出」（19:43 实测，实际 19:42:56 有形如「修改已完成，并验证通过」的回复）。修法：monitor 每轮拿 `active_runs`，发现当前 runId 不在活跃列表里就把跟踪切到新的活跃 runId（并写回账本 run），随后正常收尾。
 
 ## 并发模型
 

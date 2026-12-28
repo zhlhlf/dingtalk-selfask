@@ -352,6 +352,40 @@ assert len(_p_mon) == 1 and _p_mon[0][2].get("run_id") == "r-2", _p_calls
 _p_put = [x for x in _p_calls if x[0] == "put"]
 assert any(f.get("state") == "running" for _, _, f in _p_put), _p_calls
 
+# 11) 2026-12-28：yield / 后台进程续跑会把活跃 run 换成新 id，monitor 要
+#     跟着切，否则终稿被旧 run_id 过滤掉，只剩「跑完了但没拿到正文」。
+_orig_mon = (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+             th.question_pending, th.session_state, th.thread_put, th.t_reply,
+             th.log)
+_seq = [
+    {"active": True, "active_runs": ["run-new"],
+     "texts": [{"ts": 2, "text": "续跑后的终稿", "run": "run-new"}]},
+    {"active": False, "active_runs": [],
+     "texts": [{"ts": 2, "text": "续跑后的终稿", "run": "run-new"}]},
+]
+_mon_calls = []
+try:
+    th.POLL_INTERVAL = 0
+    th.check_live_health = lambda: None
+    th.thread_get = lambda c, n: {"state": "running", "last_mid": "m"}
+    th.question_pending = lambda k: None
+    th.session_state = lambda k, since_ms=0: (_seq.pop(0) if _seq else
+                                              {"active": False, "texts": []},
+                                              None)
+    th.thread_put = lambda c, n, **f: _mon_calls.append(("put", f)) or f
+    th.t_reply = lambda n, conv, mid, text, groups, tag="": _mon_calls.append(
+        ("reply", text, tag))
+    th.log = lambda *a, **k: None
+    assert th.monitor_thread("c", 4, {}, "k", 0, __import__("time").time(),
+                             "m", run_id="run-old", tag_sfx="-x") == "done"
+finally:
+    (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+     th.question_pending, th.session_state, th.thread_put, th.t_reply,
+     th.log) = _orig_mon
+assert any(f.get("run") == "run-new" for _t, f in _mon_calls if _t == "put"), _mon_calls
+_done = [x for x in _mon_calls if x[0] == "reply"]
+assert _done and _done[-1][1] == "续跑后的终稿" and _done[-1][2] == "-done-x", _mon_calls
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")
