@@ -8,14 +8,136 @@ import glob
 import hashlib
 import json
 import os
+import shutil
+import subprocess
+import threading
 import time
 
 from selfask_config import (OPENCLAW_BIN, SPILL_DIR, ARG_SAFE_BYTES, ENV)
 from selfask_util import log, run
 
 
+_WS = {"proc": None, "seq": 0, "pending": {}}
+_WS_GUARD = threading.Lock()
+_WS_WRITE = threading.Lock()
+_WS_PENDING = threading.Lock()
+_WS_SCRIPT = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "gw_ws_bridge.mjs"))
+
+
+def _ws_node():
+    for c in ("node", "/root/.local/bin/node",
+              "/root/.local/node-v24.22.1-linux-x64/bin/node"):
+        if "/" in c:
+            if os.path.exists(c):
+                return c
+        else:
+            p = shutil.which(c, path=ENV.get("PATH", ""))
+            if p:
+                return p
+    return None
+
+
+def _ws_fail_pending(msg):
+    with _WS_PENDING:
+        items = list(_WS["pending"].items())
+        _WS["pending"].clear()
+    for _rid, (ev, box) in items:
+        box["res"] = {"ok": False, "error": {"code": "UNAVAILABLE",
+                                             "message": msg}}
+        ev.set()
+
+
+def _ws_reader(proc):
+    try:
+        for line in proc.stdout:
+            line = (line or "").strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            rid = d.get("id")
+            if rid in ("__connect__", "__error__", "__closed__"):
+                _ws_fail_pending(str((d.get("error") or {}).get("message")
+                                     or rid))
+                continue
+            with _WS_PENDING:
+                item = _WS["pending"].pop(rid, None)
+            if item:
+                ev, box = item
+                box["res"] = d
+                ev.set()
+    except Exception:
+        pass
+    finally:
+        _ws_fail_pending("gateway bridge exited")
+
+
+def _ws_start():
+    with _WS_GUARD:
+        p = _WS.get("proc")
+        if p is not None and p.poll() is None:
+            return p
+        node = _ws_node()
+        if not node or not os.path.exists(_WS_SCRIPT):
+            return None
+        try:
+            p = subprocess.Popen([node, _WS_SCRIPT], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL,
+                                 text=True, bufsize=1, env=ENV)
+        except Exception as e:
+            log("ws bridge spawn fail %r" % e)
+            return None
+        _WS["proc"] = p
+        threading.Thread(target=_ws_reader, args=(p,), daemon=True).start()
+        return p
+
+
+def _ws_rpc(method, params, timeout):
+    """走持久 WS 连接；不可用时返回 None，由调用方退回 CLI。"""
+    p = _ws_start()
+    if p is None:
+        return None
+    ev = threading.Event()
+    box = {}
+    with _WS_PENDING:
+        _WS["seq"] += 1
+        rid = "s%d" % _WS["seq"]
+        _WS["pending"][rid] = (ev, box)
+    line = json.dumps({"id": rid, "method": method, "params": params,
+                       "timeoutMs": int(timeout * 1000)},
+                      ensure_ascii=False)
+    try:
+        with _WS_WRITE:
+            p.stdin.write(line + "\n")
+            p.stdin.flush()
+    except Exception:
+        with _WS_PENDING:
+            _WS["pending"].pop(rid, None)
+        return None
+    if not ev.wait(timeout):
+        with _WS_PENDING:
+            _WS["pending"].pop(rid, None)
+        return None
+    res = box.get("res") or {"ok": False,
+                             "error": {"message": "ws bridge no response"}}
+    if res.get("ok"):
+        return 0, json.dumps(res.get("payload"), ensure_ascii=False), ""
+    ermsg = str((res.get("error") or {}).get("message") or "")
+    # 桥自身挂了/没起来才退回 CLI；网关真报的错照原样返回
+    if "bridge" in ermsg.lower() or "no response" in ermsg.lower():
+        return None
+    return 1, json.dumps({"error": res.get("error")}, ensure_ascii=False), ""
+
+
 def gw_call(method, params, timeout=45):
     """调一次 Gateway RPC。返回 (rc, stdout, stderr)。"""
+    res = _ws_rpc(method, params, timeout)
+    if res is not None:
+        return res
     return run([OPENCLAW_BIN, "gateway", "call", method,
                 "--params", json.dumps(params, ensure_ascii=False),
                 "--json", "--timeout", str(int(timeout * 1000))],

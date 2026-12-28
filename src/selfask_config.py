@@ -72,7 +72,9 @@ RUNTIME = (os.environ.get("SELFASK_RUNTIME") or "openclaw").strip().lower()
 TASK_HARD_LIMIT = int(os.environ.get("SELFASK_TASK_HARD_LIMIT",
                                      os.environ.get("SELFASK_AGENT_TIMEOUT", "7200")))  # 子任务硬上限，默认 2h
 PROGRESS_EVERY = int(os.environ.get("SELFASK_PROGRESS_EVERY", "300"))      # 每 5 分钟报一次进度
-POLL_INTERVAL = int(os.environ.get("SELFASK_POLL", "20"))                  # 监控轮询间隔（秒）
+# 持久 WS 连接后单次 RPC 只要 1-5ms（CLI 每次 1.4s），轮询可以压到 3s，
+# 终稿一落盘就能取走并转发（2026-12-28 改）。
+POLL_INTERVAL = int(os.environ.get("SELFASK_POLL", "3"))                   # 监控轮询间隔（秒）
 MAX_CONCURRENCY = int(os.environ.get("SELFASK_MAX_CONCURRENCY", "6"))  # 同时跑几条 agent
 CHUNK = int(os.environ.get("SELFASK_CHUNK", "18000"))               # 单条消息最大字符数
 # 钉钉服务端按字节卡：实测 33010 字节（11000 汉字）成功、36010 字节（12000 汉字）
