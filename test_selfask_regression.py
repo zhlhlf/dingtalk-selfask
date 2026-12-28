@@ -501,6 +501,12 @@ try:
 finally:
     oc.gw_call = _saved_gwq
 
+# 16) 2026-12-28 23:27：对外展示的绝对时间统一为「月-日 时:分」，
+#     例如 /his 清单里的「（12-28 16:05）」。
+import time as _time
+from selfask_util import _hhmm
+assert _hhmm(_time.mktime((2026, 12, 28, 16, 5, 0, 0, 0, -1))) == "12-28 16:05"
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")

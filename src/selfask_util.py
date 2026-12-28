@@ -56,8 +56,9 @@ def short_skey(skey):
 
 
 def _hhmm(ts):
+    """展示用的绝对时间：「月-日 时:分」（如 12-28 16:05）。"""
     try:
-        return time.strftime("%H:%M", time.localtime(ts))
+        return time.strftime("%m-%d %H:%M", time.localtime(ts))
     except Exception:
         return "?"
 
