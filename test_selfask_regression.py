@@ -453,6 +453,40 @@ finally:
      th.log) = _orig_mon
 assert not [x for x in _mon_calls if x[0] == "reply"], _mon_calls
 
+# 14) 2026-12-28 21:23：窗口里还留着上一轮的续跑正文（带 cont、ts 更早），
+#     不能把 run 切回去来回抖；只能认比当前 run 更新的续跑。
+_mon_calls = []
+_seq = [
+    {"active": True, "active_runs": ["dthr-cur"],
+     "texts": [{"ts": 50, "text": "本轮终稿", "run": "dthr-cur"},
+               {"ts": 10, "text": "上一轮的终稿", "run": "dthr-prev",
+                "cont": True}]},
+    {"active": False, "active_runs": [],
+     "texts": [{"ts": 50, "text": "本轮终稿", "run": "dthr-cur"},
+               {"ts": 10, "text": "上一轮的终稿", "run": "dthr-prev",
+                "cont": True}]},
+]
+try:
+    th.POLL_INTERVAL = 0
+    th.check_live_health = lambda: None
+    th.thread_get = lambda c, n: {"state": "running", "last_mid": "m"}
+    th.question_pending = lambda k: None
+    th.session_state = lambda k, since_ms=0: (_seq.pop(0) if _seq else
+                                              {"active": False, "texts": []},
+                                              None)
+    th.thread_put = lambda c, n, **f: _mon_calls.append(("put", f)) or f
+    th.t_reply = lambda n, conv, mid, text, groups, tag="": _mon_calls.append(
+        ("reply", text, tag))
+    th.log = lambda *a, **k: None
+    assert th.monitor_thread("c", 4, {}, "k", 0, __import__("time").time(),
+                             "m", run_id="dthr-cur") == "done"
+finally:
+    (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+     th.question_pending, th.session_state, th.thread_put, th.t_reply,
+     th.log) = _orig_mon
+_done = [x for x in _mon_calls if x[0] == "reply"]
+assert _done and _done[-1][1] == "本轮终稿", _mon_calls
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")

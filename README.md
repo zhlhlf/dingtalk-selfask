@@ -241,6 +241,7 @@ send_reply → dws chat message send（群：--conversation-id + @占位符；�
 - **同一会话内 run 会被换掉（2026-12-28 修，no-text）**：`sessions_yield` 或后台进程退出续跑时，活跃 run 的 runId 会从 `dthr-…` 变成新的 continuation runId；monitor 只认最初锁的 runId，终稿全被过滤掉，回执变成「跑完了（10m29s），但没拿到正文输出」（19:43 实测，实际 19:42:56 有形如「修改已完成，并验证通过」的回复）。修法：monitor 每轮拿 `active_runs`，发现当前 runId 不在活跃列表里就把跟踪切到新的活跃 runId（并写回账本 run），随后正常收尾。
 - **续跑时 activeRunIds 也不一定换（2026-12-28 再修，no-text）**：20:28 线程 4 又出现同样回执（39m20s）。这轮续跑 runId 从 `dthr-35a77157` 变成 `08eba45b-…`（消息带 `__openclaw.continuation` 标记），但 `sessionInfo.activeRunIds` 仍挂着旧 id，上一条的切换条件没触发，20:26:45 的终稿又被滤掉。修法：`session_state` 给正文带 `cont` 标记，monitor 看到带 continuation 的新 runId 就直接切过去，不再依赖 `activeRunIds` 变化。
 - **巡检误接管会发假警报（2026-12-28 三修）**：线程 4 在 20:58 已收尾，21:01 `sessions.list` 那行 `hasActiveRun=true` 但 `activeRunIds` 缺失，`adopt_active_runs` 拿空 runId 挂了 monitor；3 分钟后它把上一轮的 mid 当成新一轮，发出「线程会话4 3 分钟了还没进执行状态」并带上 20:38 的旧 mid。修法：`activeRunIds` 不是非空数组就不接管（协议里缺失=身份未知，空数组=空闲）；adopt 出来的续跑若 180s 没见到 run，安静收摊不发言。
+- **续跑切换抖动（2026-12-28 四修，收终稿慢）**：21:23 那轮，历史窗口里留着上一轮的续跑正文（带 `cont`、时间更早），monitor 每轮都在 `754d674 ↔ 7b89c25` 之间来回切，20s 一次刷 `thread monitor switch`；同时 `base_ts` 取的是上一条消息的时间戳（`>=` 会把上一轮终稿算进本轮），给了旧正文可乘之机。修法：只有比当前 run 最新正文**更新**的 continuation 才触发切换；`base_ts` 统一 `+1`，把上一条消息挡在本轮之外。
 
 ## 并发模型
 

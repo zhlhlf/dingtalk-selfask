@@ -91,7 +91,8 @@ def _run_thread(conv_id, n, question, mid, groups):
                pushes=0, deliver=True, last_mid=mid, last_ok=None)
     try:
         before, _ = session_state(skey)
-        base_ts = int((before or {}).get("last_ts") or 0)
+        # +1：把上一条消息（通常就是上一轮的终稿）挡在本轮之外
+        base_ts = int((before or {}).get("last_ts") or 0) + 1
         thread_put(conv_id, n, base_ts=base_ts)
 
         info, err = session_send(skey, question)
@@ -173,11 +174,18 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
         # 续跑消息自带 continuation 标记：即使 sessionInfo 的 activeRunIds
         # 还挂着旧 runId（实测 20:13 起 08eba45b 续跑，账本里仍是
         # dthr-35a77157，active_runs 没变），也能认出换了 run，跟着切。
-        new_run = ""
+        # 只认比当前 run 最新正文还新的续跑：历史窗口里可能还留着上一轮
+        # 的续跑正文，不比较时间会来回切（21:23 实测：754d674 ↔ 7b89c25
+        # 每 20s 抖一次，直到会话空闲才收终稿，用户等了 7 分钟）。
+        cur_ts = max([t.get("ts") or 0 for t in texts
+                      if (t.get("run") or "") == run_id] or [0])
+        new_run, new_ts = "", cur_ts
         for t in texts:
             if (t.get("cont") and t.get("run")
-                    and t.get("run") != run_id):
+                    and t.get("run") != run_id
+                    and (t.get("ts") or 0) > new_ts):
                 new_run = t.get("run") or ""
+                new_ts = t.get("ts") or 0
         if new_run:
             log("thread monitor switch n=%d run %s -> %s (continuation)"
                 % (n, run_id[:12], new_run[:12]))
@@ -1130,7 +1138,7 @@ def push_thread(conv_id, n, question, mid, groups):
                    groups, "-push")
         return
     # 空闲：不装作 push 成功，按实际情况说，并把它当新一轮盯起来
-    base_ts = int((st or {}).get("last_ts") or 0)
+    base_ts = int((st or {}).get("last_ts") or 0) + 1
     started = time.time()
     thread_put(conv_id, n, state="running", started=started, base_ts=base_ts,
                deliver=True, last_mid=mid, run=info.get("run") or "",
@@ -1221,7 +1229,7 @@ def adopt_active_runs(groups, max_age=3600):
             # 起点取上次收尾时刻：本轮已产出的文本（比如接管时 run 已经
             # 出过终稿但还没落 active）也要能被 mine 看到；run_id 负责筛选。
             base_ts = int(max(t.get("last_ok") or 0,
-                              t.get("last_push") or 0) * 1000)
+                              t.get("last_push") or 0) * 1000) + 1
             mid = t.get("last_mid") or ("thread-%d" % n)
             sfx = "-c" + (rid[:8] if rid else str(int(now))[-6:])
             thread_put(conv_id, n, state="running", started=started,
