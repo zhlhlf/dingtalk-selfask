@@ -487,6 +487,20 @@ finally:
 _done = [x for x in _mon_calls if x[0] == "reply"]
 assert _done and _done[-1][1] == "本轮终稿", _mon_calls
 
+# 15) 2026-12-28：线程表里的短 key（dthread-xxx）要能匹配 question.list
+#     返回的完整 key（agent:main:dthread-xxx），否则 aa2 卡在提问上转发不出去。
+_saved_gwq = oc.gw_call
+try:
+    oc.gw_call = lambda m, p, **k: (0, json.dumps({"questions": [{
+        "id": "ask_1", "sessionKey": "agent:main:dthread-x",
+        "status": "pending", "expiresAtMs": 9999999999999}]}), "")
+    _q = oc.question_pending("dthread-x")
+    assert _q and _q.get("id") == "ask_1", _q
+    assert oc.question_pending("agent:main:dthread-x") == _q
+    assert oc.question_pending("dthread-other") is None
+finally:
+    oc.gw_call = _saved_gwq
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")

@@ -1212,6 +1212,13 @@ def adopt_active_runs(groups, max_age=3600):
             skey = t.get("key") or thread_key(conv_id, n)
             r = active.get(skey)
             if not r:
+                # 老线程 key 是短名（dthread-xxx），sessions.list 给的是
+                # agent:main:dthread-xxx；按后缀兜底匹配
+                for k, v in active.items():
+                    if k.endswith(":" + skey) or skey.endswith(":" + k):
+                        r = v
+                        break
+            if not r:
                 continue
             touch = max(t.get("last_ok") or 0, t.get("last_push") or 0,
                         t.get("started") or 0, t.get("created") or 0)

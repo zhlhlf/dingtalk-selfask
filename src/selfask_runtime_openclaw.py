@@ -973,8 +973,17 @@ def question_pending(skey):
     except Exception:
         return None
     now_ms = int(time.time() * 1000)
+    def _same_key(a, b):
+        # 线程表里老 key 只有 `dthread-xxx`（没有 `agent:main:` 前缀），
+        # 而 question.list 给的是完整 key；只比等值会永远匹配不上
+        # （2026-12-28 21:51 实测：aa2 卡在 ask_user，问题转发不出去）。
+        a = (a or "").strip()
+        b = (b or "").strip()
+        return bool(a and b) and (a == b or a.endswith(":" + b)
+                                  or b.endswith(":" + a))
+
     for q in (d.get("questions") or []):
-        if q.get("sessionKey") != skey:
+        if not _same_key(q.get("sessionKey"), skey):
             continue
         if q.get("status") != "pending":
             continue

@@ -243,6 +243,7 @@ send_reply → dws chat message send（群：--conversation-id + @占位符；�
 - **巡检误接管会发假警报（2026-12-28 三修）**：线程 4 在 20:58 已收尾，21:01 `sessions.list` 那行 `hasActiveRun=true` 但 `activeRunIds` 缺失，`adopt_active_runs` 拿空 runId 挂了 monitor；3 分钟后它把上一轮的 mid 当成新一轮，发出「线程会话4 3 分钟了还没进执行状态」并带上 20:38 的旧 mid。修法：`activeRunIds` 不是非空数组就不接管（协议里缺失=身份未知，空数组=空闲）；adopt 出来的续跑若 180s 没见到 run，安静收摊不发言。
 - **续跑切换抖动（2026-12-28 四修，收终稿慢）**：21:23 那轮，历史窗口里留着上一轮的续跑正文（带 `cont`、时间更早），monitor 每轮都在 `754d674 ↔ 7b89c25` 之间来回切，20s 一次刷 `thread monitor switch`；同时 `base_ts` 取的是上一条消息的时间戳（`>=` 会把上一轮终稿算进本轮），给了旧正文可乘之机。修法：只有比当前 run 最新正文**更新**的 continuation 才触发切换；`base_ts` 统一 `+1`，把上一条消息挡在本轮之外。
 - **每轮 RPC 起一次 CLI 太慢（2026-12-28 五修）**：`gw_call` 每次 `openclaw gateway call` 都要起一遍 Node CLI，实测 1.4s/次；monitor 一轮要查 `question.list` + `chat.history`，20s 轮询下终稿落盘到转发常要 30s+。在 `src/selfask_runtime_openclaw.py` 里直接实现（纯标准库，不依赖第三方库、也不起 Node 桥）：握手 HTTP Upgrade → `connect.challenge` → `connect`（token 取自 `openclaw.json`），之后全部 RPC 复用同一条 WebSocket 文本帧；实测 1–5ms/次，80 个并发调用 0.02s。`gw_call` 优先走它，连不上退回原 CLI；`SELFASK_POLL` 默认从 20s 降到 3s。
+- **短 key 匹配不上问题记录（2026-12-28 六修，ask_user 卡住）**：线程表里老线程的 key 是短名 `dthread-xxx`，而 `question.list` 返回的 `sessionKey` 是完整 `agent:main:dthread-xxx`；`question_pending` 之前直接比等值，永远匹配不上，于是 aa2 停在 `ask_user` 上，钉钉那边什么都收不到。修法：key 比较允许 `:` 后缀互相匹配；`adopt_active_runs` 找活跃行时也加了同样的后缀兜底。
 
 ## 并发模型
 
