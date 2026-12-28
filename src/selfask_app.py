@@ -51,7 +51,7 @@ from selfask_dingtalk import (send_reply, load_groups, chunk_text,  # noqa: F401
                               check_live_health)
 from selfask_threads import (start_thread, monitor_thread, push_thread,  # noqa: F401
                              slash_thread, reset_thread, fork_thread,
-                             resume_threads,
+                             resume_threads, adopt_active_runs,
                              status_text, thread_status_text, latest_thread,
                              aa_overview_text, is_slash, thread_put,
                              thread_ensure, thread_alloc, conv_threads,
@@ -251,6 +251,13 @@ def backfill_loop(store, groups, stop):
         else:
             log("backfill: ok 补到 %d 条 window=%.0fs" % (fresh, window))
             window = BACKFILL_WINDOW      # 首轮补完就回到常窗口
+        # 后台进程唤醒的续跑没有 monitor，这里巡检补挂（2026-12-28）。
+        try:
+            adopted = adopt_active_runs(groups)
+            if adopted:
+                log("adopt: %d active thread(s) picked up" % adopted)
+        except Exception as e:
+            log("adopt: error %r" % e)
         left = BACKFILL_EVERY
         while left > 0 and not stop.is_set():
             step = min(5, left)

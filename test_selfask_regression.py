@@ -281,6 +281,77 @@ finally:
     _app.run, _app.handle_incoming, _app.SELF_OID = _saved_run, _saved_hi, _saved_oid
 assert _order == ["m-c2", "m-old", "m-b", "m-new"], _order
 
+# 10) 2026-12-28 丢终稿的两处修复：
+#     (a) session_state 带 activeRunIds，push 撞上「会话在跑但账本 idle」
+#         （后台进程唤醒的续跑）时要补挂 monitor；
+#     (b) adopt_active_runs 巡检把这一类活跃 run 也接管下来。
+_saved_gw = oc.gw_call
+try:
+    oc.gw_call = lambda method, params: (
+        0, json.dumps({"sessionInfo": {"key": "k", "hasActiveRun": True,
+                                       "activeRunIds": ["run1"],
+                                       "updatedAt": 123},
+                       "messages": []}), "")
+    _st, _err = oc.session_state("k")
+    assert not _err and _st["active"] and _st["active_runs"] == ["run1"]
+finally:
+    oc.gw_call = _saved_gw
+
+_orig_adopt = (th.session_rows, th.threads_snapshot, th.thread_put,
+               th.thread_key, th.monitor_thread)
+_ad_calls = []
+try:
+    th.session_rows = lambda *a, **k: ([
+        {"key": "k-act", "hasActiveRun": True, "activeRunIds": ["r-9"]},
+        {"key": "k-idle", "hasActiveRun": False},
+    ], "")
+    th.threads_snapshot = lambda: {"c": {
+        1: {"n": 1, "key": "k-act", "state": "idle",
+            "last_ok": __import__("time").time(), "last_mid": "m1"},
+        2: {"n": 2, "key": "k-run", "state": "running",
+            "last_ok": __import__("time").time()},
+        3: {"n": 3, "key": "k-old", "state": "idle",
+            "last_ok": 1, "last_mid": "m3"},
+    }}
+    th.thread_key = lambda c, n: "k-%d" % n
+    th.thread_put = lambda c, n, **f: _ad_calls.append(("put", n, f)) or f
+    th.monitor_thread = lambda *a, **k: _ad_calls.append(("monitor", a, k))
+    assert th.adopt_active_runs({}) == 1
+finally:
+    (th.session_rows, th.threads_snapshot, th.thread_put, th.thread_key,
+     th.monitor_thread) = _orig_adopt
+_ad_mon = [x for x in _ad_calls if x[0] == "monitor"]
+assert len(_ad_mon) == 1 and _ad_mon[0][2].get("run_id") == "r-9", _ad_calls
+assert _ad_mon[0][2].get("tag_sfx", "").startswith("-c"), _ad_calls
+_ad_put = [x for x in _ad_calls if x[0] == "put"]
+assert _ad_put and _ad_put[0][2].get("state") == "running", _ad_calls
+
+_orig_push = (th.thread_ensure, th.session_state, th.question_pending,
+              th.session_send, th.thread_put, th.t_reply, th.monitor_thread,
+              th.log)
+_p_calls = []
+try:
+    th.thread_ensure = lambda c, n: (
+        {"n": n, "key": "k-x", "state": "idle", "pushes": 3}, False)
+    th.session_state = lambda k: ({"active": True, "active_runs": ["r-2"]},
+                                  None)
+    th.question_pending = lambda k: None
+    th.session_send = lambda sk, q, steer=False: ({"run": "x"}, None)
+    th.thread_put = lambda c, n, **f: _p_calls.append(("put", n, f)) or f
+    th.t_reply = lambda n, conv, mid, text, groups, tag="": _p_calls.append(
+        ("reply", n, tag))
+    th.monitor_thread = lambda *a, **k: _p_calls.append(("monitor", a, k))
+    th.log = lambda *a, **k: None
+    th.push_thread("c", 4, "hello", "m", {})
+    __import__("time").sleep(0.2)
+finally:
+    (th.thread_ensure, th.session_state, th.question_pending, th.session_send,
+     th.thread_put, th.t_reply, th.monitor_thread, th.log) = _orig_push
+_p_mon = [x for x in _p_calls if x[0] == "monitor"]
+assert len(_p_mon) == 1 and _p_mon[0][2].get("run_id") == "r-2", _p_calls
+_p_put = [x for x in _p_calls if x[0] == "put"]
+assert any(f.get("state") == "running" for _, _, f in _p_put), _p_calls
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")

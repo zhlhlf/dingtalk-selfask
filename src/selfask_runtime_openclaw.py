@@ -137,6 +137,9 @@ def session_state(skey, since_ms=0):
             texts.append({"ts": ts, "text": txt, "run": run})
             last = txt
     return {"active": bool(si.get("hasActiveRun")),
+            # 当前活跃 run 的 id 列表：push 撞上「没 monitor 的活跃会话」时
+            # 要用它锁定这一轮是谁的输出（2026-12-28 丢回复修复）。
+            "active_runs": list(si.get("activeRunIds") or []),
             "exists": bool(si.get("key")),
             "last": last, "last_ts": last_ts,
             "texts": texts[-8:], "tools": tools[-40:],

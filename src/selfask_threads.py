@@ -23,7 +23,7 @@ from selfask_gateway import (session_state, session_send, session_abort,
                              question_pending, question_resolve,
                              session_fork, history_count, fork_at_message,
                              rewind_at_message, history_all, _msg_text,
-                             resolve_skey)
+                             resolve_skey, session_rows)
 from selfask_dingtalk import send_reply as _send_reply, check_live_health
 
 
@@ -114,12 +114,15 @@ def _run_thread(conv_id, n, question, mid, groups):
 
 
 def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
-                   run_id=""):
+                   run_id="", tag_sfx=""):
     """盯一个线程会话直到这一轮结束，把终稿发回钉钉。
 
     run_id 用来锁定「这一轮」到底是谁的输出。只按时间戳划范围会把同会话里
     别的 run 算进来——实测发 `aa1 /status` 时，上一个任务的 monitor 把
     /status 的回显当成了自己的终稿，又发了一遍。
+
+    tag_sfx 追加到回执 tag 上，给「同一 mid 的第二轮」留独立幂等键
+    （后台唤醒的续跑会被 adopt 接手，而上一轮已经用 -done 发过同一 mid）。
     """
     rec = thread_get(conv_id, n)
     mid = mid or rec.get("last_mid") or ("thread-%d" % n)
@@ -145,7 +148,8 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
         q = question_pending(skey)
         if q and thread_get(conv_id, n).get("q_forwarded") != q.get("id"):
             log("question forwarded n=%d id=%s" % (n, q.get("id")))
-            t_reply(n, conv_id, mid, question_prompt(n, q), groups, "-question")
+            t_reply(n, conv_id, mid, question_prompt(n, q), groups,
+                    "-question" + tag_sfx)
             thread_put(conv_id, n, q_forwarded=q.get("id"),
                        q_deadline=q.get("expiresAtMs") or 0)
         if q:
@@ -171,7 +175,7 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
                    % (n, human_dur(TASK_HARD_LIMIT)))
             if tail:
                 msg += "\n\n中断时已有的进展：\n" + tail[:1200]
-            t_reply(n, conv_id, mid, msg, groups, "-timeout")
+            t_reply(n, conv_id, mid, msg, groups, "-timeout" + tag_sfx)
             thread_put(conv_id, n, state="idle", deliver=False, last_ok=now,
                        status="timeout", preview=_preview_line(tail))
             return "timeout"
@@ -186,12 +190,12 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
             spent = human_dur(now - started)
             if text:
                 log("thread done n=%d in %s" % (n, spent))
-                t_reply(n, conv_id, mid, text, groups, "-done")
+                t_reply(n, conv_id, mid, text, groups, "-done" + tag_sfx)
             else:
                 log("thread done n=%d in %s (no text)" % (n, spent))
                 t_reply(n, conv_id, mid,
                            "线程会话%d 跑完了（%s），但没拿到正文输出。"
-                           % (n, spent), groups, "-done-empty")
+                           % (n, spent), groups, "-done-empty" + tag_sfx)
             thread_put(conv_id, n, state="idle", deliver=False, last_ok=now,
                        status="done", preview=_preview_line(text))
             return "done"
@@ -203,14 +207,15 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
             if tail:
                 bits.append("最近输出：" + tail[:300])
             bits.append("要补话就发 `aa%d <正文>`，下一轮工具调用前带上。" % n)
-            t_reply(n, conv_id, mid, "\n".join(bits), groups, "-progress")
+            t_reply(n, conv_id, mid, "\n".join(bits), groups,
+                    "-progress" + tag_sfx)
 
         # 一直没进入 busy 状态也没有新正文：多半是没起来，别无限等
         if not busy_seen and not fresh_text and elapsed > 180:
             t_reply(n, conv_id, mid,
                        "线程会话%d 3 分钟了还没进执行状态，可能没起来。"
                        "发 `aa%d` 看现状，或 `aa ` 重建一条。" % (n, n),
-                       groups, "-stale")
+                       groups, "-stale" + tag_sfx)
             thread_put(conv_id, n, state="idle", deliver=False, last_ok=now,
                        status="stale")
             return "stale"
@@ -1060,6 +1065,29 @@ def push_thread(conv_id, n, question, mid, groups):
                    groups, "-fail")
         return
     if busy:
+        if rec.get("state") != "running":
+            # 会话在跑、线程账本却还是 idle：这一轮不是 push 起的（典型是
+            # 上个任务的后台进程退出，网关自动唤醒会话续跑），此刻没有
+            # monitor 在盯。steer 之后必须自己挂一个，否则终稿没人收
+            # （2026-12-28 19:23 实测：19:28 的回复一条都没转发到钉钉）。
+            runs = (st or {}).get("active_runs") or []
+            rid = runs[0] if runs else ""
+            started = time.time()
+            base_ts = int(started * 1000)
+            t = thread_put(conv_id, n, pushes=(rec.get("pushes") or 0) + 1,
+                           last_push=time.time(), last_msg=question[:200],
+                           state="running", started=started, base_ts=base_ts,
+                           deliver=True, last_mid=mid, run=rid)
+            log("thread push-adopt n=%d run=%s pushes=%d"
+                % (n, rid[:12], t.get("pushes") or 0))
+            t_reply(n, conv_id, mid,
+                       "线程会话%d 正跑着（已有任务在跑），这条已经带上；"
+                       "我接着盯这一轮。" % n, groups, "-push")
+            threading.Thread(target=monitor_thread,
+                             args=(conv_id, n, groups, skey, base_ts, started,
+                                   mid),
+                             kwargs={"run_id": rid}, daemon=True).start()
+            return
         t = thread_put(conv_id, n, pushes=(rec.get("pushes") or 0) + 1,
                        last_push=time.time(), last_msg=question[:200])
         log("thread push n=%d run=%s pushes=%d"
@@ -1112,6 +1140,61 @@ def resume_threads(groups):
                     t_reply(n, conv_id, mid, text, groups, "-done")
                 thread_put(conv_id, n, state="idle", deliver=False,
                            last_ok=time.time(), preview=_preview_line(text))
+
+
+def adopt_active_runs(groups, max_age=3600):
+    """把「网关会话在跑、线程账本还是 idle」的活跃 run 补挂 monitor。
+
+    典型来源：上个任务里起的后台进程（exec/process）退出时，网关会自动
+    唤醒同一会话续跑一轮 continuation。这一轮不是 `chat.send` 起的，旧版
+    没有任何 monitor 在看它，终稿就悄悄丢了（2026-12-28 19:20–19:28 实测）。
+
+    巡检用 `sessions.list` 一次拿全量 hasActiveRun/activeRunIds，不逐会话
+    打 history；只认最近 max_age 内有活动的线程，避免把 Control UI 的旧
+    会话也顺带接管。发现后在账本先标 running 再起 monitor，同一轮只会被
+    接管一次；回执 tag 加 run 派生后缀，避免撞上该 mid 上一轮的 `-done`
+    幂等键。
+    """
+    rows, err = session_rows()
+    if rows is None:
+        return 0
+    active = {r.get("key"): r for r in rows
+              if r.get("key") and r.get("hasActiveRun")}
+    if not active:
+        return 0
+    now = time.time()
+    adopted = 0
+    for conv_id, row in threads_snapshot().items():
+        for n, t in sorted(row.items()):
+            if t.get("state") == "running":
+                continue
+            skey = t.get("key") or thread_key(conv_id, n)
+            r = active.get(skey)
+            if not r:
+                continue
+            touch = max(t.get("last_ok") or 0, t.get("last_push") or 0,
+                        t.get("started") or 0, t.get("created") or 0)
+            if touch and now - touch > max_age:
+                continue
+            runs = r.get("activeRunIds") or []
+            rid = runs[0] if runs else ""
+            started = now
+            # 起点取上次收尾时刻：本轮已产出的文本（比如接管时 run 已经
+            # 出过终稿但还没落 active）也要能被 mine 看到；run_id 负责筛选。
+            base_ts = int(max(t.get("last_ok") or 0,
+                              t.get("last_push") or 0) * 1000)
+            mid = t.get("last_mid") or ("thread-%d" % n)
+            sfx = "-c" + (rid[:8] if rid else str(int(now))[-6:])
+            thread_put(conv_id, n, state="running", started=started,
+                       base_ts=base_ts, deliver=True, last_mid=mid, run=rid)
+            log("thread adopt n=%d run=%s" % (n, rid[:12]))
+            threading.Thread(
+                target=monitor_thread,
+                args=(conv_id, n, groups, skey, base_ts, started, mid),
+                kwargs={"run_id": rid, "tag_sfx": sfx},
+                daemon=True).start()
+            adopted += 1
+    return adopted
 
 
 def _paras(text):
