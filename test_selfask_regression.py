@@ -94,7 +94,7 @@ Q = {"id": "q1", "expiresAtMs": int((__import__("time").time() + 600) * 1000),
                     "options": [{"label": "Staging (Recommended)", "value": "staging"},
                                 {"label": "Production"}]}]}
 txt = th.question_prompt(3, Q)
-assert "线程会话3" in txt and "A. Staging (Recommended)" in txt
+assert "线程会话3" in txt and "**A.** Staging (Recommended)" in txt
 assert "aa3" in txt and "\n\n" in txt
 # 答案原样透传：不猜选项，A/B 与整句都照发，收不收由网关判
 assert th._plain_answers(Q, "B") == {"deploy": ["B"]}

@@ -1000,26 +1000,29 @@ def question_prompt(n, q):
     """把待答问题翻成一份适合钉钉读的纯文本（块之间空行，别糊成一段）。"""
     qs = q.get("questions") or []
     left = max(0, int(q.get("expiresAtMs") or 0) / 1000.0 - time.time())
-    head = ("线程会话%d 停下来等你拍板，约 %s 内有效；不回就按默认继续。"
-            % (n, human_dur(left)))
-    if len(qs) == 1:
-        tail = "回 `aa%d <选项或你自己的答案>` 继续。" % n
-    else:
-        tail = ("共 %d 个问题，按顺序用 `|` 隔开作答：`aa%d 答案1 | 答案2…`"
-                % (len(qs), n))
-    blocks = [head]
+    blocks = ["线程会话%d · 🤖 停下来等你拍板\n\n"
+              "约 **%s** 内有效，不回就按默认继续。" % (n, human_dur(left))]
     for i, item in enumerate(qs):
-        lines = ["%s【%s】%s" % ("%d. " % (i + 1) if len(qs) > 1 else "",
-                                 (item.get("header") or "问题").strip(),
-                                 (item.get("question") or "").strip())]
+        title = (item.get("header") or "问题").strip()
+        if len(qs) > 1:
+            title = "%d. %s" % (i + 1, title)
+        blocks.append("**【%s】**\n\n%s" % (
+            title, (item.get("question") or "").strip().replace("\n", " ")))
         for j, opt in enumerate(item.get("options") or []):
             label = (opt.get("label") or "").strip()
-            desc = (opt.get("description") or "").strip()
-            mark = "%s." % _LETTERS[j] if j < len(_LETTERS) else "-"
-            lines.append("  %s %s%s" % (mark, label, (" — " + desc) if desc else ""))
+            desc = (opt.get("description") or "").strip().replace("\n", " ")
+            mark = _LETTERS[j] if j < len(_LETTERS) else "-"
+            one = "**%s.** %s" % (mark, label)
+            if desc:
+                one += "\n\n　" + desc
+            blocks.append(one)
         if not (item.get("options") or []):
-            lines.append("  （无预设选项，直接回文字）")
-        blocks.append("\n".join(lines))
+            blocks.append("（没有预设选项，直接回文字即可）")
+    if len(qs) == 1:
+        tail = "**怎么回**：`aa%d A`、`aa%d B`，或直接 `aa%d <你自己的答案>`" % (n, n, n)
+    else:
+        tail = ("**怎么回**：共 %d 个问题，按顺序用 `|` 隔开："
+                "`aa%d 答案1 | 答案2…`" % (len(qs), n))
     blocks.append(tail)
     return "\n\n".join(blocks)
 
