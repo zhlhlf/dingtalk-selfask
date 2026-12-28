@@ -147,8 +147,8 @@ RESET_CMDS = ("/new", "/reset", "/clear")
 # （2026-10-29 用户实测）。本地拦下、直接调 sessions.abort 才停得下来。
 STOP_CMDS = ("/stop", "/abort")
 
-# `/his`、`/rewind` 列多少条自己的消息；0 = 全部。`aaN /his a` 总是全列。
-# 2026-10-29 先要求全列、后改成 8；2026-10-30 要回「全部列」；2026-12-28
-# 用户要求把显示上限从 30 提到 90，并新增 `/his a` 全列。默认 90。
+# `/his`、`/rewind` 列多少条自己的消息；0 = 全部。
+# 2026-10-29 先要求全列、后改成 8；2026-10-30 又要回「全部列」——所以默认
+# 0（全列），想只看最近几条时用环境变量收窄（如 SELFASK_HIS_SHOW=10）。
 # 编号始终是全量序号，跟这个显示条数无关；超长由 chunk_text 分条发。
-HIS_SHOW = int(os.environ.get("SELFASK_HIS_SHOW", "90") or 0)
+HIS_SHOW = int(os.environ.get("SELFASK_HIS_SHOW", "0") or 0)

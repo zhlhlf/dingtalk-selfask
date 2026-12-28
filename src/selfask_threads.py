@@ -303,9 +303,7 @@ def slash_thread(conv_id, n, skey, raw, mid, groups):
                     mid, groups)
         return
     if cmd == "/his":
-        arg = (parts[1] if len(parts) > 1 else "").strip().lower()
-        history_index_thread(conv_id, n, skey, mid, groups,
-                             show_all=arg in ("a", "all"))
+        history_index_thread(conv_id, n, skey, mid, groups)
         return
     # `/rewind` 也必须是本地的：网关的斜杠层同样拿发起 chat.send 的连接当
     # owner，语义也对不上（我们要的是「剪到第 N 条之前」，不是它自己的回退）。
@@ -429,17 +427,17 @@ def _tail_items(skey):
     return items
 
 
-def _number_items(skey, items, show_all=False):
+def _number_items(skey, items):
     """给最近 HIS_SHOW 条编上**全量序号**，并把 entry id 钉进 his_index.json。
 
     items 是整条活跃分支的用户消息（`_collect_items` 翻页拿全），所以
     `num = i + 1` 就是真实序号：rewind 之后剩下的仍是 #1–#n，不会因为
-    窗口滑动重新从 1 开始。HIS_SHOW<=0 或 show_all=True（`/his a`）表示全列。
+    窗口滑动重新从 1 开始。HIS_SHOW<=0 表示全列。
     编号在这里落盘（而不是用的时候现数）：用户可能隔几分钟才 `/fork`，
     期间历史增长会重新数错。
     """
     total = len(items)
-    shown = items if (show_all or HIS_SHOW <= 0) else items[-HIS_SHOW:]
+    shown = items if HIS_SHOW <= 0 else items[-HIS_SHOW:]
     start = total - len(shown)
     numbered = []
     for i, item in enumerate(shown):
@@ -471,13 +469,12 @@ def _hist_block(n, skey, numbered, keep=None, mark=None):
     return lines
 
 
-def history_index_thread(conv_id, n, skey, mid, groups, show_all=False):
-    """`aaN /his [a|all]`：报出线程 N 的会话 key + 我自己发过的消息编号。
+def history_index_thread(conv_id, n, skey, mid, groups):
+    """`aaN /his`：报出线程 N 的会话 key + 我自己发过的消息编号。
 
     **纯清单**：不插「回退到这儿」、也不附现成命令块。切点标记只在真要用
     的时候出现——不带编号的 `/rewind`（看默认切点）、带编号的 `/fork`
     （标出分叉点）。用户 2026-10-29 明确要求把标记从 `/his` 里撤掉。
-    `a`/`all`：忽略 HIS_SHOW 上限，列出整条活跃分支的全部轮次（用户 2026-12-28 要求）。
     """
     items, complete = _collect_items(skey)
     if not items:
@@ -490,7 +487,7 @@ def history_index_thread(conv_id, n, skey, mid, groups, show_all=False):
                     "线程会话%d 没读到历史（`%s`）。gateway 忙或 key 不对，"
                     "稍后再发一次。" % (n, skey), groups, "-his-empty")
         return
-    numbered, total = _number_items(skey, items, show_all=show_all)
+    numbered, total = _number_items(skey, items)
     lines = _hist_block(n, skey, numbered)
     if total > len(numbered):
         lines += ["", "共 %d 条，只列最近 %d 条（编号是全量序号）。"
