@@ -119,7 +119,12 @@ def session_state(skey, since_ms=0):
         # 每条助手消息都带起它的 runId。只用时间戳划「本轮」会把同会话里
         # 别的 run（比如斜杠命令）的输出算进来，实测 /status 的回显被上一轮
         # 任务的 monitor 当成终稿又发了一遍。
-        run = (m.get("__openclaw") or {}).get("runId") or ""
+        meta = m.get("__openclaw") or {}
+        run = meta.get("runId") or ""
+        # 续跑（sessions_yield / 后台进程退出唤醒）会换一个新 runId，但这条
+        # 消息带 continuation 标记。monitor 靠它认出新旧同属一轮（2026-12-28
+        # 20:28 实测：活跃 run 账本没换，终稿被旧 runId 滤掉）。
+        cont = bool(meta.get("continuation"))
         cont = m.get("content")
         if isinstance(cont, list):
             txt = "\n".join(b.get("text") or "" for b in cont
@@ -134,7 +139,7 @@ def session_state(skey, since_ms=0):
         if ts < since_ms:
             continue
         if txt and txt != "NO_REPLY":
-            texts.append({"ts": ts, "text": txt, "run": run})
+            texts.append({"ts": ts, "text": txt, "run": run, "cont": cont})
             last = txt
     return {"active": bool(si.get("hasActiveRun")),
             # 当前活跃 run 的 id 列表：push 撞上「没 monitor 的活跃会话」时

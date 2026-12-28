@@ -170,6 +170,19 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
             thread_put(conv_id, n, run=run_id)
         # 只认本轮 run 的正文；没有 run_id 就退回全部（兼容历史记录）
         texts = list((st or {}).get("texts") or [])
+        # 续跑消息自带 continuation 标记：即使 sessionInfo 的 activeRunIds
+        # 还挂着旧 runId（实测 20:13 起 08eba45b 续跑，账本里仍是
+        # dthr-35a77157，active_runs 没变），也能认出换了 run，跟着切。
+        new_run = ""
+        for t in texts:
+            if (t.get("cont") and t.get("run")
+                    and t.get("run") != run_id):
+                new_run = t.get("run") or ""
+        if new_run:
+            log("thread monitor switch n=%d run %s -> %s (continuation)"
+                % (n, run_id[:12], new_run[:12]))
+            run_id = new_run
+            thread_put(conv_id, n, run=run_id)
         mine = [t for t in texts if not run_id or (t.get("run") or "") == run_id]
 
         if st and st["active"]:
