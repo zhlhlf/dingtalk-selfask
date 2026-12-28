@@ -522,17 +522,6 @@ finally:
 import inspect as _inspect
 assert _inspect.signature(oc.history_all).parameters["max_pages"].default == 90
 
-# 18) 2026-12-28：含 ``` 的 markdown 回复按 1500 字 / 4500 字节切块（钉钉
-#     markdown 单条容量小，超了客户端只显示前几十行）。
-from selfask_dingtalk import chunk_text as _chunk, _nbytes as _nb
-from selfask_config import MD_CHUNK as _MDC, MD_CHUNK_BYTES as _MDB
-_t = "线程会话4\n\n```text\n" + "\n".join(
-    "%d. （12-28 10:00）第%d条测试正文" % (i, i) for i in range(1, 231)) + "\n```"
-_ps = _chunk(_t, _MDC, _MDB)
-assert len(_ps) > 1
-assert all(len(p) <= _MDC and _nb(p) <= _MDB for p in _ps)
-assert all(p.count("```") % 2 == 0 for p in _ps), [p.count("```") for p in _ps]
-
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")

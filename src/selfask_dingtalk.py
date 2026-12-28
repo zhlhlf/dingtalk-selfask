@@ -12,7 +12,7 @@ import threading
 import time
 
 from selfask_config import (DWS_BIN, SELF_OID, REPLY_MARKER, CHUNK,
-                            CHUNK_BYTES, MD_CHUNK, MD_CHUNK_BYTES, GROUPS_CACHE)
+                            CHUNK_BYTES, GROUPS_CACHE)
 from selfask_util import log, run, CONN
 
 
@@ -20,22 +20,18 @@ def _nbytes(s):
     return len(s.encode("utf-8"))
 
 
-def _fits(cur, line, max_chars=None, max_bytes=None):
+def _fits(cur, line):
     """字符数与 UTF-8 字节数双限：钉钉按字节拒收，纯字符数会漏判。"""
-    max_chars = max_chars or CHUNK
-    max_bytes = max_bytes or CHUNK_BYTES
     joined = (cur + "\n" + line) if cur else line
-    return len(joined) <= max_chars and _nbytes(joined) <= max_bytes
+    return len(joined) <= CHUNK and _nbytes(joined) <= CHUNK_BYTES
 
 
-def _split_long(line, max_chars=None, max_bytes=None):
+def _split_long(line):
     """单行就超限时按字符硬切，同时守字节上限（中文 3 字节、emoji 4 字节）。"""
-    max_chars = max_chars or CHUNK
-    max_bytes = max_bytes or CHUNK_BYTES
     out, cur, n = [], [], 0
     for ch in line:
         b = _nbytes(ch)
-        if cur and (len(cur) >= max_chars or n + b > max_bytes):
+        if cur and (len(cur) >= CHUNK or n + b > CHUNK_BYTES):
             out.append("".join(cur))
             cur, n = [], 0
         cur.append(ch)
@@ -45,24 +41,22 @@ def _split_long(line, max_chars=None, max_bytes=None):
     return out
 
 
-def chunk_text(text, max_chars=None, max_bytes=None):
+def chunk_text(text):
     """超长回答按行切块，避免单条消息被钉钉截断或拒收。"""
-    max_chars = max_chars or CHUNK
-    max_bytes = max_bytes or CHUNK_BYTES
-    if len(text) <= max_chars and _nbytes(text) <= max_bytes:
+    if len(text) <= CHUNK and _nbytes(text) <= CHUNK_BYTES:
         return [text]
     parts, cur = [], ""
     for line in text.split("\n"):
-        if len(line) > max_chars or _nbytes(line) > max_bytes:
+        if len(line) > CHUNK or _nbytes(line) > CHUNK_BYTES:
             if cur:
                 parts.append(cur)
                 cur = ""
-            pieces = _split_long(line, max_chars, max_bytes)
+            pieces = _split_long(line)
             parts.extend(pieces[:-1])
             line = pieces[-1] if pieces else ""
             if not line:
                 continue
-        if not _fits(cur, line, max_chars, max_bytes):
+        if not _fits(cur, line):
             if cur:
                 parts.append(cur)
             cur = line
@@ -81,10 +75,7 @@ def chunk_text(text, max_chars=None, max_bytes=None):
 
 def send_reply(conv_id, mid, text, groups, tag=""):
     """在原会话回话；群聊必须同时给 at 参数和正文占位符，否则 @ 不亮。"""
-    # 有围栏的回复整条走 markdown，钉钉 markdown 单条容量小得多（客户端会截断
-    # 到前几十行，API 却仍显示成功），所以这类正文用更小的阈值切块。
-    chunks = (chunk_text(text, MD_CHUNK, MD_CHUNK_BYTES)
-              if "```" in text else chunk_text(text))
+    chunks = chunk_text(text)
     ok_all = True
     for i, piece in enumerate(chunks):
         prefix = "" if len(chunks) == 1 else "(%d/%d) " % (i + 1, len(chunks))
