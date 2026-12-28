@@ -80,6 +80,10 @@ CHUNK = int(os.environ.get("SELFASK_CHUNK", "18000"))               # 单条消�
 # 钉钉服务端按字节卡：实测 33010 字节（11000 汉字）成功、36010 字节（12000 汉字）
 # 报「转发内容大小超出上限」；18007 汉字/54021 字节也失败。取 30000 留余量。
 CHUNK_BYTES = int(os.environ.get("SELFASK_CHUNK_BYTES", "30000"))    # 单条消息最大 UTF-8 字节数
+# 含 ``` 围栏的消息走 markdown；钉钉 markdown 单条上限远小于纯文本（实测
+# >3500 字符会被客户端截断/降级，5000 字节），所以单独用更小的切块阈值。
+MD_CHUNK = int(os.environ.get("SELFASK_MD_CHUNK", "1500"))
+MD_CHUNK_BYTES = int(os.environ.get("SELFASK_MD_CHUNK_BYTES", "4500"))
 
 # 服务端补拉：推流会「静默丢消息」——连接正常、bus 账本 received++/dropped=0，
 # 消息就是没到进程。实测 2026-10-23 十小时内本人发出的 20 条 aa 消息丢了 6 条（30%），

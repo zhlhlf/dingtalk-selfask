@@ -190,7 +190,7 @@ send_reply → dws chat message send（群：--conversation-id + @占位符；�
 
 ### 单条回复长度（实测 2026-10-27）
 
-- 切块在 `selfask_dingtalk.chunk_text()`：按行拼接，**字符数与 UTF-8 字节数双限**——`SELFASK_CHUNK`（默认 18000 字符）、`SELFASK_CHUNK_BYTES`（默认 30000 字节）；单行超限按字符硬切（中文 3 字节、emoji 4 字节都要算）。分多条时每条带 `🤖 (i/n) `。
+- 切块在 `selfask_dingtalk.chunk_text()`：按行拼接，**字符数与 UTF-8 字节数双限**——`SELFASK_CHUNK`（默认 18000 字符）、`SELFASK_CHUNK_BYTES`（默认 30000 字节）；单行超限按字符硬切（中文 3 字节、emoji 4 字节都要算）。分多条时每条带 `🤖 (i/n) `。含 ``` 的正文整条走 `--markdown`，而钉钉 markdown 单条容量小得多（实测超过 3500 字符客户端只显示前几十行、API 却返回成功），所以这种正文改用 `SELFASK_MD_CHUNK`（默认 1500 字符）/ `SELFASK_MD_CHUNK_BYTES`（默认 4500 字节）切块（2026-12-28 修）。
 - 钉钉服务端按**字节**卡：本人身份 `chat message send` 实测 11000 汉字（约 33010 字节）`SUCCESS`；12000 汉字（约 36010 字节）`FAILED`，错误是「转发内容大小超出上限」；18007 汉字（54021 字节）更早失败（139001 `Parameter not found: 1`）。所以中文单条实际约 1 万字封顶，18000 字符只对纯英文/数字成立，30000 字节才是真闸门。
 - 只按字符数切会翻车：18000 汉字 = 54KB，SendStatus 必 FAILED，重试 3 次后整条丢。
 
