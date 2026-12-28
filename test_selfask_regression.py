@@ -507,6 +507,21 @@ import time as _time
 from selfask_util import _hhmm
 assert _hhmm(_time.mktime((2026, 12, 28, 16, 5, 0, 0, 0, -1))) == "12-28 16:05"
 
+# 17) 2026-12-28：`/his a` 忽略 HIS_SHOW 上限，列出全部分支轮次；
+#     翻页上限 8→90 页，长会话才能读全。
+_saved_put, _saved_show = th.his_put, th.HIS_SHOW
+try:
+    th.his_put = lambda skey, items: None
+    th.HIS_SHOW = 3
+    items = [{"id": "e%d" % i, "text": "第%d条" % i, "at": i * 1000}
+             for i in range(1, 11)]
+    numbered, total = th._number_items("dthread-x", items, show_all=True)
+    assert total == 10 and [n for n, _ in numbered] == list(range(1, 11)), numbered
+finally:
+    th.his_put, th.HIS_SHOW = _saved_put, _saved_show
+import inspect as _inspect
+assert _inspect.signature(oc.history_all).parameters["max_pages"].default == 90
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")

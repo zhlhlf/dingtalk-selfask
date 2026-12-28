@@ -1030,7 +1030,7 @@ def history_raw(skey, limit=60):
         return []
 
 
-def history_all(skey, limit=1000, max_pages=8):
+def history_all(skey, limit=1000, max_pages=90):
     """读整个**活跃分支**的历史，按时间正序返回 (messages, complete)。
 
     为什么不能只用一次 `chat.history`：不带 offset 它只给**最新**一段，且按
