@@ -303,6 +303,9 @@ _ad_calls = []
 try:
     th.session_rows = lambda *a, **k: ([
         {"key": "k-act", "hasActiveRun": True, "activeRunIds": ["r-9"]},
+        # 真实 21:01：hasActiveRun=true 但 activeRunIds 缺失，不能瞎接管
+        {"key": "k-noid", "hasActiveRun": True},
+        {"key": "k-empty", "hasActiveRun": True, "activeRunIds": []},
         {"key": "k-idle", "hasActiveRun": False},
     ], "")
     th.threads_snapshot = lambda: {"c": {
@@ -312,6 +315,10 @@ try:
             "last_ok": __import__("time").time()},
         3: {"n": 3, "key": "k-old", "state": "idle",
             "last_ok": 1, "last_mid": "m3"},
+        4: {"n": 4, "key": "k-noid", "state": "idle",
+            "last_ok": __import__("time").time(), "last_mid": "m4"},
+        5: {"n": 5, "key": "k-empty", "state": "idle",
+            "last_ok": __import__("time").time(), "last_mid": "m5"},
     }}
     th.thread_key = lambda c, n: "k-%d" % n
     th.thread_put = lambda c, n, **f: _ad_calls.append(("put", n, f)) or f
@@ -325,6 +332,7 @@ assert len(_ad_mon) == 1 and _ad_mon[0][2].get("run_id") == "r-9", _ad_calls
 assert _ad_mon[0][2].get("tag_sfx", "").startswith("-c"), _ad_calls
 _ad_put = [x for x in _ad_calls if x[0] == "put"]
 assert _ad_put and _ad_put[0][2].get("state") == "running", _ad_calls
+assert not any(x[0] == "monitor" and x[1][1] in (4, 5) for x in _ad_calls), _ad_calls
 
 _orig_push = (th.thread_ensure, th.session_state, th.question_pending,
               th.session_send, th.thread_put, th.t_reply, th.monitor_thread,
@@ -420,6 +428,30 @@ finally:
 assert any(f.get("run") == "uuid-cont" for _t, f in _mon_calls if _t == "put"), _mon_calls
 _done = [x for x in _mon_calls if x[0] == "reply"]
 assert _done and _done[-1][1] == "续跑的终稿", _mon_calls
+
+# 13) 2026-12-28 21:04：巡检误接管的续跑 3 分钟没动静，不能拿上一轮的 mid
+#     发「3 分钟了还没进执行状态」假警报，应安静收摊。
+_seq = []
+_mon_calls = []
+try:
+    th.POLL_INTERVAL = 0
+    th.check_live_health = lambda: None
+    th.thread_get = lambda c, n: {"state": "running", "last_mid": "m-old"}
+    th.question_pending = lambda k: None
+    th.session_state = lambda k, since_ms=0: (
+        {"active": False, "active_runs": [], "texts": []}, None)
+    th.thread_put = lambda c, n, **f: _mon_calls.append(("put", f)) or f
+    th.t_reply = lambda n, conv, mid, text, groups, tag="": _mon_calls.append(
+        ("reply", text, tag))
+    th.log = lambda *a, **k: None
+    assert th.monitor_thread("c", 4, {}, "k", 0,
+                             __import__("time").time() - 200, "m-old",
+                             run_id="r-9", tag_sfx="-c123456") == "idle"
+finally:
+    (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+     th.question_pending, th.session_state, th.thread_put, th.t_reply,
+     th.log) = _orig_mon
+assert not [x for x in _mon_calls if x[0] == "reply"], _mon_calls
 
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "

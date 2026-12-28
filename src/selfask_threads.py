@@ -236,6 +236,15 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
 
         # 一直没进入 busy 状态也没有新正文：多半是没起来，别无限等
         if not busy_seen and not fresh_text and elapsed > 180:
+            # adopt 是推断出来的续跑（不是用户刚发的一轮），没蹲到就安静
+            # 收摊，别拿上一轮的 mid 去报「3 分钟了还没起来」。
+            # 2026-12-28 21:04 实测：20:58 已收尾，21:01 巡检误接管，3 分钟
+            # 后给用户补发了一条假警报。
+            if tag_sfx.startswith("-c"):
+                log("thread adopt idle n=%d (no run seen)" % n)
+                thread_put(conv_id, n, state="idle", deliver=False,
+                           last_ok=now, status="idle")
+                return "idle"
             t_reply(n, conv_id, mid,
                        "线程会话%d 3 分钟了还没进执行状态，可能没起来。"
                        "发 `aa%d` 看现状，或 `aa ` 重建一条。" % (n, n),
@@ -1200,8 +1209,14 @@ def adopt_active_runs(groups, max_age=3600):
                         t.get("started") or 0, t.get("created") or 0)
             if touch and now - touch > max_age:
                 continue
-            runs = r.get("activeRunIds") or []
-            rid = runs[0] if runs else ""
+            # activeRunIds 缺失（字段被省略）说明网关只知道「有活动」，拿不到
+            # 具体是哪个 run；空数组按协议就是空闲。两种情况都不能瞎接管：
+            # 没有确切 runId 就挂 monitor，等于拿上一轮的 mid 乱汇报
+            # （2026-12-28 21:01 实测：线程 4 已收尾，巡检误接管后发假警报）。
+            runs = r.get("activeRunIds")
+            if not isinstance(runs, list) or not runs:
+                continue
+            rid = runs[0]
             started = now
             # 起点取上次收尾时刻：本轮已产出的文本（比如接管时 run 已经
             # 出过终稿但还没落 active）也要能被 mine 看到；run_id 负责筛选。
