@@ -572,3 +572,39 @@ assert _a != _b and _a == "-progress-1-crun" and _b == "-progress-2-crun", (_a, 
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")
+
+# 20) 2026-12-29 20:12（aa4 又报「没拿到正文输出」）：技能回执这类运行时注入
+#     是 role=assistant 但没有 runId，且只有文本。它把 pending_cont 清成 False，
+#     monitor 就立刻以 -done-empty 收尾（真终稿 20:24 才出来，没人转了）。
+#     session_state 必须跳过无 runId 的助手消息（会话里有过带 runId 的才行）。
+_saved_gw = oc.gw_call
+try:
+    oc.gw_call = lambda method, params: (0, json.dumps({
+        "sessionInfo": {"key": "k", "hasActiveRun": False,
+                        "activeRunIds": [], "updatedAt": 200},
+        "messages": [
+            {"role": "assistant", "timestamp": 100,
+             "__openclaw": {"runId": "r-1"},
+             "content": [{"type": "text", "text": "先看 OB 资源。"},
+                         {"type": "toolCall", "name": "sessions_yield"}]},
+            {"role": "assistant", "timestamp": 150,
+             "content": [{"type": "text",
+                          "text": "Learned: updated foo"}]},
+            {"role": "assistant", "timestamp": 200,
+             "content": "Learned: updated bar"},
+        ]}), "")
+    _st, _err = oc.session_state("k")
+    assert not _err, _err
+    assert _st["pending_cont"] is True, _st
+    assert all(t["text"].find("Learned") < 0 for t in _st["texts"]), _st
+    assert _st["last"] == "先看 OB 资源。", _st
+    # 老历史（一条 runId 都没有）仍要能用
+    oc.gw_call = lambda method, params: (0, json.dumps({
+        "sessionInfo": {"key": "k", "hasActiveRun": False,
+                        "activeRunIds": [], "updatedAt": 300},
+        "messages": [{"role": "assistant", "timestamp": 250,
+                      "content": "老格式的终稿"}]}), "")
+    _st, _err = oc.session_state("k")
+    assert _err is None and _st["last"] == "老格式的终稿", _st
+finally:
+    oc.gw_call = _saved_gw

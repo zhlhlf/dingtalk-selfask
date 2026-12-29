@@ -418,7 +418,14 @@ def session_state(skey, since_ms=0):
     last, last_ts = "", 0
     texts, tools = [], []
     last_yield_ts, last_final_ts = 0, 0
-    for m in d.get("messages") or []:
+    msgs = d.get("messages") or []
+    # 运行时注入的提示（如「💾 Learned: updated …」技能回执）也是 role=assistant，
+    # 但没有 runId、不属于任何一轮。2026-12-29 20:12 实测：这条注入被当成纯文本
+    # 终稿，把 pending_cont 清掉，monitor 立刻报「没拿到正文输出」收尾，20:24 的
+    # 真终稿就没人转了。会话里只要出现过带 runId 的消息，就跳过无 runId 的。
+    has_run = any(((m.get("__openclaw") or {}).get("runId"))
+                  for m in msgs if (m.get("role") or "") == "assistant")
+    for m in msgs:
         ts = int(m.get("timestamp") or 0)
         if ts > last_ts:
             last_ts = ts
@@ -429,6 +436,8 @@ def session_state(skey, since_ms=0):
         # 任务的 monitor 当成终稿又发了一遍。
         meta = m.get("__openclaw") or {}
         run = meta.get("runId") or ""
+        if has_run and not run:
+            continue
         # 续跑（sessions_yield / 后台进程退出唤醒）会换一个新 runId，但这条
         # 消息带 continuation 标记。monitor 靠它认出新旧同属一轮（2026-12-28
         # 20:28 实测：活跃 run 账本没换，终稿被旧 runId 滤掉）。
