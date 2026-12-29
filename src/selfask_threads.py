@@ -114,6 +114,11 @@ def _run_thread(conv_id, n, question, mid, groups):
             pass
 
 
+def _question_tag(q, tag_sfx=""):
+    """问题转发的幂等 tag：带问题 id 尾段，同一个 mid 连续两问不会撞车。"""
+    return "-question-" + (q.get("id") or "")[-8:] + tag_sfx
+
+
 def _progress_tag(elapsed, tag_sfx=""):
     """每 5 分钟一次进度回执的幂等 tag：带轮次桶，避免撞同一个 uuid。"""
     return "-progress-%d%s" % (int(elapsed // PROGRESS_EVERY), tag_sfx)
@@ -155,8 +160,12 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
         q = question_pending(skey)
         if q and thread_get(conv_id, n).get("q_forwarded") != q.get("id"):
             log("question forwarded n=%d id=%s" % (n, q.get("id")))
+            # 同一轮可能连续问好几次（第一次答完立刻又弹一个），mid 不变，
+            # 若都用 -question 当 tag，第二个问题会被钉钉按重复 uuid 吞掉
+            # （2026-12-29 20:02 实测：磁盘方案那问没转发出去）。tag 带上
+            # 问题 id 尾段，同题重发仍幂等，不同题一定不同。
             t_reply(n, conv_id, mid, question_prompt(n, q), groups,
-                    "-question" + tag_sfx)
+                    _question_tag(q, tag_sfx))
             thread_put(conv_id, n, q_forwarded=q.get("id"),
                        q_deadline=q.get("expiresAtMs") or 0)
         if q:

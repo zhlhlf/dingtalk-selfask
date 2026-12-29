@@ -557,6 +557,12 @@ _done = [x for x in _mon_calls if x[0] == "reply"]
 assert len(_done) == 1 and _done[0][1] == "真终稿：部分可行，有硬限制。", _mon_calls
 assert any(f.get("run") == "uuid-b" for _t, f in _mon_calls if _t == "put"), _mon_calls
 
+# 17) 2026-12-29 20:02：同一轮连续两次 ask_user，mid 不变。问题转发 tag 必须
+#     带问题 id 尾段，否则第二个问题撞 -question 幂等键被钉钉吞掉。
+_t1 = th._question_tag({"id": "ask_aaaaaaaaaaaa1111"}, "-x")
+_t2 = th._question_tag({"id": "ask_bbbbbbbbbbbb2222"}, "-x")
+assert _t1 != _t2 and "1111" in _t1 and "2222" in _t2, (_t1, _t2)
+
 # 19) 2026-12-29：每 5 分钟一次的进度回执，同一轮里 tag 必须各不相同，
 #     否则会撞 mid+tag 的幂等键，钉钉只收第一条。
 _a = th._progress_tag(305, "-crun")
