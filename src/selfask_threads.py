@@ -114,6 +114,11 @@ def _run_thread(conv_id, n, question, mid, groups):
             pass
 
 
+def _progress_tag(elapsed, tag_sfx=""):
+    """每 5 分钟一次进度回执的幂等 tag：带轮次桶，避免撞同一个 uuid。"""
+    return "-progress-%d%s" % (int(elapsed // PROGRESS_EVERY), tag_sfx)
+
+
 def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
                    run_id="", tag_sfx=""):
     """盯一个线程会话直到这一轮结束，把终稿发回钉钉。
@@ -239,8 +244,10 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
             if tail:
                 bits.append("最近输出：" + tail[:300])
             bits.append("要补话就发 `aa%d <正文>`，下一轮工具调用前带上。" % n)
+            # 幂等键 = mid + tag，同一轮里每次进度必须带不同 tag，否则第 2 次
+            # 起会被钉钉当成重复 uuid 丢掉（日志还显示 send_ok 假成功）。
             t_reply(n, conv_id, mid, "\n".join(bits), groups,
-                    "-progress" + tag_sfx)
+                    _progress_tag(elapsed, tag_sfx))
 
         # 一直没进入 busy 状态也没有新正文：多半是没起来，别无限等
         if not busy_seen and not fresh_text and elapsed > 180:

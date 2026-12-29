@@ -507,6 +507,12 @@ import time as _time
 from selfask_util import _hhmm
 assert _hhmm(_time.mktime((2026, 12, 28, 16, 5, 0, 0, 0, -1))) == "12-28 16:05"
 
+# 19) 2026-12-29：每 5 分钟一次的进度回执，同一轮里 tag 必须各不相同，
+#     否则会撞 mid+tag 的幂等键，钉钉只收第一条。
+_a = th._progress_tag(305, "-crun")
+_b = th._progress_tag(605, "-crun")
+assert _a != _b and _a == "-progress-1-crun" and _b == "-progress-2-crun", (_a, _b)
+
 print("PASS: routing, import surface, threads.json merge-on-first-write, "
       "latest_thread, question-forward + plain answers, absolute numbering, "
       "runtime adapter selection")
