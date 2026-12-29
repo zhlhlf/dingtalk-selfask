@@ -507,6 +507,56 @@ import time as _time
 from selfask_util import _hhmm
 assert _hhmm(_time.mktime((2026, 12, 28, 16, 5, 0, 0, 0, -1))) == "12-28 16:05"
 
+# 18) 2026-12-29 19:08（aa4 没回）：sessions_yield 后空档里 hasActiveRun 短暂
+#     false，monitor 把「带 toolCall 的中途话」当终稿提前收尾；之后 10 次
+#     续跑（含 19:29 真终稿）没人盯。修复后：中途话不算终稿，且 pending_cont
+#     （最后一步是 sessions_yield、其后无纯文本）时不能 done，要继续等续跑。
+_orig_mon = (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+             th.question_pending, th.session_state, th.thread_put, th.t_reply,
+             th.log)
+_seq = [
+    {"active": False, "active_runs": [],
+     "texts": [{"ts": 1, "text": "中途话：先建库并初始化 auth。",
+                "run": "dthr-a", "final": False}],
+     "pending_cont": True},
+    {"active": True, "active_runs": ["uuid-b"],
+     "texts": [{"ts": 1, "text": "中途话：先建库并初始化 auth。",
+                "run": "dthr-a", "final": False},
+               {"ts": 2, "text": "续跑后的中途话", "run": "uuid-b",
+                "cont": True, "final": True}],
+     "pending_cont": True},
+    {"active": False, "active_runs": [],
+     "texts": [{"ts": 1, "text": "中途话：先建库并初始化 auth。",
+                "run": "dthr-a", "final": False},
+               {"ts": 2, "text": "续跑后的中途话", "run": "uuid-b",
+                "cont": True, "final": False},
+               {"ts": 3, "text": "真终稿：部分可行，有硬限制。",
+                "run": "uuid-b", "cont": True, "final": True}],
+     "pending_cont": False},
+]
+_mon_calls = []
+try:
+    th.POLL_INTERVAL = 0
+    th.check_live_health = lambda: None
+    th.thread_get = lambda c, n: {"state": "running", "last_mid": "m"}
+    th.question_pending = lambda k: None
+    th.session_state = lambda k, since_ms=0: (_seq.pop(0) if _seq else
+                                              {"active": False, "texts": []},
+                                              None)
+    th.thread_put = lambda c, n, **f: _mon_calls.append(("put", f)) or f
+    th.t_reply = lambda n, conv, mid, text, groups, tag="": _mon_calls.append(
+        ("reply", text, tag))
+    th.log = lambda *a, **k: None
+    assert th.monitor_thread("c", 4, {}, "k", 0, __import__("time").time(),
+                             "m", run_id="dthr-a") == "done"
+finally:
+    (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+     th.question_pending, th.session_state, th.thread_put, th.t_reply,
+     th.log) = _orig_mon
+_done = [x for x in _mon_calls if x[0] == "reply"]
+assert len(_done) == 1 and _done[0][1] == "真终稿：部分可行，有硬限制。", _mon_calls
+assert any(f.get("run") == "uuid-b" for _t, f in _mon_calls if _t == "put"), _mon_calls
+
 # 19) 2026-12-29：每 5 分钟一次的进度回执，同一轮里 tag 必须各不相同，
 #     否则会撞 mid+tag 的幂等键，钉钉只收第一条。
 _a = th._progress_tag(305, "-crun")

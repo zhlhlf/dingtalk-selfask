@@ -417,6 +417,7 @@ def session_state(skey, since_ms=0):
     si = d.get("sessionInfo") or {}
     last, last_ts = "", 0
     texts, tools = [], []
+    last_yield_ts, last_final_ts = 0, 0
     for m in d.get("messages") or []:
         ts = int(m.get("timestamp") or 0)
         if ts > last_ts:
@@ -433,20 +434,33 @@ def session_state(skey, since_ms=0):
         # 20:28 实测：活跃 run 账本没换，终稿被旧 runId 滤掉）。
         cont = bool(meta.get("continuation"))
         cont = m.get("content")
+        # 终稿 = 只有文本、没带 toolCall 的助手消息；带 toolCall 的只是中途话。
+        # 2026-12-29 19:08 实测：sessions_yield 后空档里 hasActiveRun 短暂为
+        # false，monitor 把中途话当终稿提前收尾，后面 10 次续跑（含真终稿）
+        # 全丢了。所以这里要能区分「中途话」和「终稿」。
+        had_call, has_yield = False, False
         if isinstance(cont, list):
             txt = "\n".join(b.get("text") or "" for b in cont
                             if isinstance(b, dict) and b.get("type") == "text").strip()
-            if ts >= since_ms:
-                for b in cont:
-                    if isinstance(b, dict) and b.get("type") == "toolCall":
-                        name = b.get("name") or b.get("toolName") or "?"
-                        tools.append({"name": str(name), "run": run})
+            for b in cont:
+                if isinstance(b, dict) and b.get("type") == "toolCall":
+                    had_call = True
+                    name = str(b.get("name") or b.get("toolName") or "?")
+                    if name == "sessions_yield":
+                        has_yield = True
+                    if ts >= since_ms:
+                        tools.append({"name": name, "run": run})
         else:
             txt = (cont or "").strip()
+        if has_yield:
+            last_yield_ts = ts
+        if txt and not had_call:
+            last_final_ts = ts
         if ts < since_ms:
             continue
         if txt and txt != "NO_REPLY":
-            texts.append({"ts": ts, "text": txt, "run": run, "cont": cont})
+            texts.append({"ts": ts, "text": txt, "run": run, "cont": cont,
+                          "final": bool(not had_call)})
             last = txt
     return {"active": bool(si.get("hasActiveRun")),
             # 当前活跃 run 的 id 列表：push 撞上「没 monitor 的活跃会话」时
@@ -455,6 +469,9 @@ def session_state(skey, since_ms=0):
             "exists": bool(si.get("key")),
             "last": last, "last_ts": last_ts,
             "texts": texts[-8:], "tools": tools[-40:],
+            # 最后一步是 sessions_yield、且其后还没有纯文本终稿：这轮在等
+            # 后台进程退出唤醒续跑，不能当成跑完了。
+            "pending_cont": bool(last_yield_ts > last_final_ts),
             "updated": int(si.get("updatedAt") or 0)}, None
 
 

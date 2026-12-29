@@ -135,6 +135,7 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
     run_id = run_id or rec.get("run") or ""
     busy_seen = False
     last_report = time.time()
+    cont_wait_since, last_seen_ts = 0, 0
     while True:
         time.sleep(POLL_INTERVAL)
         # 顺手看一眼长连接；内部节流到 60s 一次，多个 monitor 并发也安全。
@@ -200,6 +201,7 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
 
         if st and st["active"]:
             busy_seen = True
+            cont_wait_since = 0
 
         if elapsed > TASK_HARD_LIMIT:
             session_abort(skey)
@@ -221,9 +223,29 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
         # （实测 20 秒内收尾的小任务，第一次轮询 hasActiveRun 已是 false），
         # 那样会白等 180s 再报「没起来」。所以只要有本轮的新助手正文，
         # 或者之前进过 running、现在不 active，都算这一轮结束。
+        # 只把「纯文本、没带 toolCall」的助手消息当终稿。带 toolCall 的只是
+        # 中途话：2026-12-29 19:08 实测，sessions_yield 后的空档里
+        # hasActiveRun 短暂为 false，monitor 把中途话（「OB 只有 ob-test…先
+        # 建库并初始化 auth。＋exec」）当终稿发完就退出，后面 10 次续跑
+        # 全没人盯，19:29 的真终稿一条也没转发。
+        finals = [t for t in mine if t.get("final", True)]
+        pending_cont = bool((st or {}).get("pending_cont"))
         fresh_text = bool(mine)
         if st and not st["active"] and (busy_seen or fresh_text):
-            text = mine[-1]["text"] if mine else ""
+            # 最后一步是 executions_yield：会话在等后台进程唤醒续跑，这不算
+            # 结束，接着盯下一轮（新 runId 由上面的 continuation 分支接上）。
+            if pending_cont:
+                # 等续跑最多 15 分钟：后台进程被杀/网关没唤醒时不能无限空转
+                # 刷进度（此前 y 空档误收尾的那条 19:08 修复）。
+                newest = max([t.get("ts") or 0 for t in texts] or [0])
+                if newest != last_seen_ts or not cont_wait_since:
+                    last_seen_ts, cont_wait_since = newest, now
+                if now - cont_wait_since < 900:
+                    log("thread wait-cont n=%d (yielded, waiting wake)" % n)
+                    last_report = now
+                    continue
+                log("thread wait-cont timeout n=%d" % n)
+            text = finals[-1]["text"] if finals else ""
             spent = human_dur(now - started)
             if text:
                 log("thread done n=%d in %s" % (n, spent))
@@ -240,7 +262,8 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
         if not q and now - last_report >= PROGRESS_EVERY:
             last_report = now
             bits = ["线程会话%d 还在跑，没停（已 %s）。" % (n, human_dur(elapsed))]
-            tail = (mine[-1]["text"] if mine else "") or ""
+            tail = ((finals[-1]["text"] if finals else
+                     (mine[-1]["text"] if mine else "")) or "")
             if tail:
                 bits.append("最近输出：" + tail[:300])
             bits.append("要补话就发 `aa%d <正文>`，下一轮工具调用前带上。" % n)
