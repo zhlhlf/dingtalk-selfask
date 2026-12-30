@@ -1311,12 +1311,19 @@ def adopt_active_runs(groups, max_age=3600):
                 st2, _e2 = session_state(skey)
                 if not st2 or not st2.get("active"):
                     continue
-                got = ""
+                got, got_ts = "", 0
                 for tx in reversed(st2.get("texts") or []):
                     if tx.get("run"):
-                        got = tx["run"]
+                        got, got_ts = tx["run"], tx.get("ts") or 0
                         break
                 if not got:
+                    continue
+                # 最新正文还是上一轮已经交付过的那条（ts 早于 last_ok）：说明
+                # 只是收尾抖动，不是新一轮。2026-12-30 16:39 实测：线程 6 的
+                # 终稿 16:39:31 刚发完，巡检 8s 后又接管同一 run，6s 后多发了
+                # 一条「跑完了（6s），但没拿到正文输出」。
+                if (got == (t.get("run") or "")
+                        and got_ts <= int((t.get("last_ok") or 0) * 1000)):
                     continue
                 runs = [got]
             rid = runs[0]

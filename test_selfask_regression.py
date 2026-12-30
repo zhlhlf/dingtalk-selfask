@@ -704,3 +704,38 @@ finally:
      th.log, th.time) = _orig_mon
 assert _done_at.get("tag") == "-done", _done_at
 assert _done_at.get("t", 0) >= 900, _done_at
+
+# 23) 2026-12-30 16:39：线程 6 的终稿刚发完，巡检又用 history 兜底接管同一个
+#     run（activeRunIds 缺失 + hasActiveRun 抖动），6s 后多发一条 done-empty。
+#     activeRunIds 缺失时的兜底必须要求「最新正文比上次交付更新」。
+_orig_adopt = (th.session_rows, th.threads_snapshot, th.thread_put,
+               th.thread_key, th.monitor_thread, th.session_state, th.log)
+_ad2 = []
+try:
+    th.log = lambda *a, **k: None
+    th.session_rows = lambda *a, **k: ([
+        {"key": "k6", "hasActiveRun": True},   # activeRunIds 缺失
+    ], "")
+    now = __import__("time").time()
+    th.threads_snapshot = lambda: {"c": {6: {
+        "n": 6, "key": "k6", "state": "idle", "status": "done",
+        "run": "r-old", "last_ok": now - 10, "last_mid": "m6"}}}
+    th.thread_key = lambda c, n: "k6"
+    th.thread_put = lambda c, n, **f: _ad2.append(("put", f)) or f
+    th.monitor_thread = lambda *a, **k: _ad2.append(("monitor", a, k))
+    # 最新正文就是已经交付过的 r-old，且 ts 早于 last_ok → 不接管
+    th.session_state = lambda k, since_ms=0: ({
+        "active": True,
+        "texts": [{"ts": int((now - 10) * 1000) - 5000, "text": "终稿",
+                   "run": "r-old"}]}, None)
+    assert th.adopt_active_runs({}) == 0, _ad2
+    assert not [x for x in _ad2 if x[0] == "monitor"], _ad2
+    # 真续跑（新 run、正文更新）→ 要接管
+    th.session_state = lambda k, since_ms=0: ({
+        "active": True,
+        "texts": [{"ts": int((now - 10) * 1000) + 5000, "text": "新续跑",
+                   "run": "r-new"}]}, None)
+    assert th.adopt_active_runs({}) == 1, _ad2
+finally:
+    (th.session_rows, th.threads_snapshot, th.thread_put, th.thread_key,
+     th.monitor_thread, th.session_state, th.log) = _orig_adopt
