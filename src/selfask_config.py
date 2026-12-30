@@ -72,6 +72,10 @@ RUNTIME = (os.environ.get("SELFASK_RUNTIME") or "openclaw").strip().lower()
 TASK_HARD_LIMIT = int(os.environ.get("SELFASK_TASK_HARD_LIMIT",
                                      os.environ.get("SELFASK_AGENT_TIMEOUT", "7200")))  # 子任务硬上限，默认 2h
 PROGRESS_EVERY = int(os.environ.get("SELFASK_PROGRESS_EVERY", "300"))      # 每 5 分钟报一次进度
+# 最后一步是 sessions_yield 后等续跑的上限。曾用 900s，2026-12-30 13:21→13:38
+# 实测后台建库跑了 17 分钟没到 900s 上限就判「跑完了但没正文」并退出。
+# 后台 exec 默认 29m50s 超时，等它超过这个再收摊。
+WAIT_CONT_MAX = int(os.environ.get("SELFASK_WAIT_CONT", "2400"))
 # 持久 WS 连接后单次 RPC 只要 1-5ms（CLI 每次 1.4s），轮询可以压到 3s，
 # 终稿一落盘就能取走并转发（2026-12-28 改）。
 POLL_INTERVAL = int(os.environ.get("SELFASK_POLL", "3"))                   # 监控轮询间隔（秒）

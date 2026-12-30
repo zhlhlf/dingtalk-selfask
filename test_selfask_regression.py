@@ -298,7 +298,7 @@ finally:
     oc.gw_call = _saved_gw
 
 _orig_adopt = (th.session_rows, th.threads_snapshot, th.thread_put,
-               th.thread_key, th.monitor_thread)
+               th.thread_key, th.monitor_thread, th.session_state)
 _ad_calls = []
 try:
     th.session_rows = lambda *a, **k: ([
@@ -321,12 +321,15 @@ try:
             "last_ok": __import__("time").time(), "last_mid": "m5"},
     }}
     th.thread_key = lambda c, n: "k-%d" % n
+    # activeRunIds 缺失时 adopt 会回查 history；这里给「已空闲」避免真打网关
+    th.session_state = lambda k, since_ms=0: ({"active": False,
+                                               "texts": []}, None)
     th.thread_put = lambda c, n, **f: _ad_calls.append(("put", n, f)) or f
     th.monitor_thread = lambda *a, **k: _ad_calls.append(("monitor", a, k))
     assert th.adopt_active_runs({}) == 1
 finally:
     (th.session_rows, th.threads_snapshot, th.thread_put, th.thread_key,
-     th.monitor_thread) = _orig_adopt
+     th.monitor_thread, th.session_state) = _orig_adopt
 _ad_mon = [x for x in _ad_calls if x[0] == "monitor"]
 assert len(_ad_mon) == 1 and _ad_mon[0][2].get("run_id") == "r-9", _ad_calls
 assert _ad_mon[0][2].get("tag_sfx", "").startswith("-c"), _ad_calls
@@ -608,3 +611,96 @@ try:
     assert _err is None and _st["last"] == "老格式的终稿", _st
 finally:
     oc.gw_call = _saved_gw
+
+# 21) 2026-12-30 12:44（aa4 又丢终稿）：push 撞上 sessions_yield 的空档（sessionInfo
+#     短暂 hasActiveRun=false）又起了一只 monitor，两只互抢 runId、各发一条
+#     -done-empty。修复：monitor_thread 同线程互斥；push_thread 见已有 monitor
+#     在盯就按「忙」处理，不另开一轮。
+_orig_mon = (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+             th.thread_ensure, th.thread_put, th.question_pending,
+             th.session_state, th.session_send, th.t_reply, th.log)
+_calls = []
+try:
+    th.log = lambda *a, **k: None
+    # 21a：同名线程已注册 monitor 时，再起直接跳过
+    th._MONITORS.add(("c", 4))
+    assert th.monitor_thread("c", 4, {}, "k", 0, 0, "m") == "dup"
+    th._MONITORS.discard(("c", 4))
+    # 21b：push 撞空档但 monitor 还在 → 按忙处理，不 spawn 新 monitor
+    th.POLL_INTERVAL = 0
+    th.check_live_health = lambda: None
+    th.thread_get = lambda c, n: {"state": "running", "last_mid": "m",
+                                  "key": "k"}
+    th.thread_ensure = lambda c, n: ({"key": "k", "state": "running"}, False)
+    th.thread_put = lambda c, n, **f: (_calls.append(("put", f)), f)[1]
+    th.question_pending = lambda k: None
+    th.session_state = lambda k, since_ms=0: ({"active": False,
+                                               "last_ts": 5}, None)
+    th.session_send = lambda skey, q, steer=False: ({"run": "r"}, None)
+    th.t_reply = lambda n, conv, mid, text, groups, tag="": _calls.append(
+        ("reply", tag))
+    _real_mon = th.monitor_thread
+    th.monitor_thread = lambda *a, **k: _calls.append(("spawn", a))
+    th._MONITORS.add(("c", 4))
+    th.push_thread("c", 4, "补一句", "m2", {})
+    assert not [x for x in _calls if x[0] == "spawn"], _calls
+    assert [x[1] for x in _calls if x[0] == "reply"] == ["-push"], _calls
+finally:
+    th._MONITORS.discard(("c", 4))
+    th.monitor_thread = _real_mon
+    (th.POLL_INTERVAL, th.check_live_health, th.thread_get, th.thread_ensure,
+     th.thread_put, th.question_pending, th.session_state, th.session_send,
+     th.t_reply, th.log) = _orig_mon
+
+# 22) 2026-12-30 13:36：yield 后等续跑原来是 900s 上限，后台建库跑了 17 分钟
+#     （13:21→13:38）就被判「跑完了但没拿到正文」。现在用 WAIT_CONT_MAX（2400s）。
+#     用假时钟跑：过 900s 仍在等（不 done），过了 3000s 才有终稿。
+import selfask_config as _cfg
+assert _cfg.WAIT_CONT_MAX >= 1800, _cfg.WAIT_CONT_MAX
+_orig_mon = (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+             th.question_pending, th.session_state, th.thread_put, th.t_reply,
+             th.log, th.time)
+_t = {"t": 1000000.0}
+class _FT:
+    @staticmethod
+    def time():
+        return _t["t"]
+    @staticmethod
+    def sleep(s):
+        _t["t"] += 300
+    strftime = __import__("time").strftime
+    localtime = __import__("time").localtime
+_done_at = {}
+try:
+    th.time = _FT
+    th.POLL_INTERVAL = 0
+    th.check_live_health = lambda: None
+    th.thread_get = lambda c, n: {"state": "running", "last_mid": "m"}
+    th.question_pending = lambda k: None
+    th.thread_put = lambda c, n, **f: f
+    th.log = lambda *a, **k: None
+
+    def _st(k, since_ms=0):
+        base = [{"ts": 10, "text": "中途话", "run": "r-a", "final": False}]
+        if _t["t"] - 1000000.0 < 2300:
+            return {"active": False, "active_runs": [], "texts": base,
+                    "pending_cont": True}, None
+        return {"active": False, "active_runs": [],
+                "texts": base + [{"ts": 11, "text": "迟到的终稿", "run": "r-a",
+                                  "cont": True, "final": True}],
+                "pending_cont": False}, None
+
+    def _reply(n, conv, mid, text, groups, tag=""):
+        _done_at["tag"] = tag
+        _done_at["t"] = _t["t"] - 1000000.0
+
+    th.session_state = _st
+    th.t_reply = _reply
+    assert th.monitor_thread("c", 4, {}, "k", 0, _t["t"], "m",
+                             run_id="r-a") == "done"
+finally:
+    (th.POLL_INTERVAL, th.check_live_health, th.thread_get,
+     th.question_pending, th.session_state, th.thread_put, th.t_reply,
+     th.log, th.time) = _orig_mon
+assert _done_at.get("tag") == "-done", _done_at
+assert _done_at.get("t", 0) >= 900, _done_at

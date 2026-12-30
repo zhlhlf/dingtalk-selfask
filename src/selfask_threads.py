@@ -10,9 +10,10 @@ import re
 import threading
 import time
 
-from selfask_config import (TASK_HARD_LIMIT, PROGRESS_EVERY, POLL_INTERVAL,
-                            MAX_CONCURRENCY, LEGACY_NOTE_PREFIX, RESET_CMDS,
-                            STOP_CMDS, HIS_SHOW)
+from selfask_config import (TASK_HARD_LIMIT, WAIT_CONT_MAX, PROGRESS_EVERY,
+                            POLL_INTERVAL, MAX_CONCURRENCY,
+                            LEGACY_NOTE_PREFIX, RESET_CMDS, STOP_CMDS,
+                            HIS_SHOW)
 from selfask_util import log, human_dur, _hhmm, short_skey
 from selfask_state import (thread_get, thread_put, thread_ensure, thread_alloc,
                            conv_threads, thread_key, threads_snapshot,
@@ -124,8 +125,37 @@ def _progress_tag(elapsed, tag_sfx=""):
     return "-progress-%d%s" % (int(elapsed // PROGRESS_EVERY), tag_sfx)
 
 
+_MONITOR_LOCK = threading.Lock()
+_MONITORS = set()
+
+
+def monitor_active(conv_id, n):
+    """这条线程当前有没有 monitor 在盯（同一线程只允许一个）。"""
+    with _MONITOR_LOCK:
+        return (conv_id, n) in _MONITORS
+
+
 def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
                    run_id="", tag_sfx=""):
+    """同一线程只允许一个 monitor：并发两只会互相抢 runId，各发一条
+    -done-empty（2026-12-30 12:44 实测：push 撞上 yield 空档连开两只，
+    13:36 同时报「没拿到正文」）。"""
+    key = (conv_id, n)
+    with _MONITOR_LOCK:
+        if key in _MONITORS:
+            log("thread monitor dup n=%d (already watching, skip)" % n)
+            return "dup"
+        _MONITORS.add(key)
+    try:
+        return _monitor_thread_impl(conv_id, n, groups, skey, base_ts,
+                                    started, mid, run_id, tag_sfx)
+    finally:
+        with _MONITOR_LOCK:
+            _MONITORS.discard(key)
+
+
+def _monitor_thread_impl(conv_id, n, groups, skey, base_ts, started, mid=None,
+                         run_id="", tag_sfx=""):
     """盯一个线程会话直到这一轮结束，把终稿发回钉钉。
 
     run_id 用来锁定「这一轮」到底是谁的输出。只按时间戳划范围会把同会话里
@@ -249,7 +279,7 @@ def monitor_thread(conv_id, n, groups, skey, base_ts, started, mid=None,
                 newest = max([t.get("ts") or 0 for t in texts] or [0])
                 if newest != last_seen_ts or not cont_wait_since:
                     last_seen_ts, cont_wait_since = newest, now
-                if now - cont_wait_since < 900:
+                if now - cont_wait_since < WAIT_CONT_MAX:
                     log("thread wait-cont n=%d (yielded, waiting wake)" % n)
                     last_report = now
                     continue
@@ -1124,7 +1154,9 @@ def push_thread(conv_id, n, question, mid, groups):
                    "线程会话%d 查不到状态（%s），这条没发。" % (n, err[:150]),
                    groups, "-fail")
         return
-    busy = bool(st and st["active"])
+    # monitor 还在盯（yield 空档里 sessionInfo 的 hasActiveRun 会短暂 false）
+    # 时也算忙：另起一轮会把账本的 mid/started 重置，还会开第二只 monitor。
+    busy = bool(st and st["active"]) or monitor_active(conv_id, n)
 
     # 线程正卡在 ask_user 上：这条正文就是答案，走 question.resolve 交回去，
     # 不能再当普通消息 push——那只会排在新一轮，原问题继续等超时。
@@ -1272,7 +1304,21 @@ def adopt_active_runs(groups, max_age=3600):
             # （2026-12-28 21:01 实测：线程 4 已收尾，巡检误接管后发假警报）。
             runs = r.get("activeRunIds")
             if not isinstance(runs, list) or not runs:
-                continue
+                # 2026-12-30 13:51 实测：sessions.list 给了 hasActiveRun=true
+                # 但没带 activeRunIds，这类会话跑着却永远接管不到（monitor
+                # 提前退出后那一轮就再没人收）。用 chat.history 里最新的
+                # runId 兜底，但必须 st.active 为真才认。
+                st2, _e2 = session_state(skey)
+                if not st2 or not st2.get("active"):
+                    continue
+                got = ""
+                for tx in reversed(st2.get("texts") or []):
+                    if tx.get("run"):
+                        got = tx["run"]
+                        break
+                if not got:
+                    continue
+                runs = [got]
             rid = runs[0]
             started = now
             # 起点取上次收尾时刻：本轮已产出的文本（比如接管时 run 已经
