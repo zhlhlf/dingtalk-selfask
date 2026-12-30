@@ -739,3 +739,27 @@ try:
 finally:
     (th.session_rows, th.threads_snapshot, th.thread_put, th.thread_key,
      th.monitor_thread, th.session_state, th.log) = _orig_adopt
+
+# 24) 2026-12-30 16:43：用户要求「WS 连着对话，回复了立马转发，别靠轮询」。
+#     monitor 现在订阅 sessions.messages.subscribe，chat(final)/session.message
+#     事件一到就唤醒；_wait_tick 立刻返回，不用干等 POLL_INTERVAL。
+th._DIRTY.clear()
+th._on_gateway_event({"event": "chat",
+                      "data": {"state": "delta", "sessionKey": "k-wake"}})
+assert "k-wake" not in th._DIRTY, th._DIRTY
+th._on_gateway_event({"event": "session.message",
+                      "data": {"sessionKey": "k-wake"}})
+assert "k-wake" in th._DIRTY, th._DIRTY
+_orig_poll = th.POLL_INTERVAL
+try:
+    th.POLL_INTERVAL = 5
+    _t0 = __import__("time").time()
+    th._wait_tick("k-wake")
+    assert __import__("time").time() - _t0 < 1.0, "wake should be immediate"
+    assert "k-wake" not in th._DIRTY, th._DIRTY
+    th._on_gateway_event({"event": "chat",
+                          "data": {"state": "final", "sessionKey": "k-wake"}})
+    assert "k-wake" in th._DIRTY, th._DIRTY
+    th._DIRTY.discard("k-wake")
+finally:
+    th.POLL_INTERVAL = _orig_poll

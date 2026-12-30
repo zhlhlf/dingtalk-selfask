@@ -186,6 +186,19 @@ class GatewayWS:
         self._seq = 0
         self._reader = None
         self._generation = 0
+        # 事件回调：网关推来的 `type=event` 帧不再丢掉（sessions.messages.subscribe
+        # 之后 chat / session.message 是实时推的，线程一轮跑完能立刻转发，不用等轮询）。
+        self._listeners = []
+        self._listeners_lock = threading.Lock()
+        # 已订阅的会话（sessions.messages.subscribe）：重连后要重新订阅，
+        # 否则断线一次就只剩 3s 轮询兜底了。
+        self._subs = set()
+        self._subs_lock = threading.Lock()
+
+    def add_listener(self, fn):
+        with self._listeners_lock:
+            if fn not in self._listeners:
+                self._listeners.append(fn)
 
     def _fail_pending(self, msg):
         with self._pending_lock:
@@ -195,6 +208,22 @@ class GatewayWS:
             box["res"] = {"ok": False,
                           "error": {"code": "UNAVAILABLE", "message": msg}}
             ev.set()
+
+    def _resubscribe_all(self):
+        with self._subs_lock:
+            keys = list(self._subs)
+        for k in keys:
+            try:
+                self.call("sessions.messages.subscribe", {"key": k},
+                          timeout=15)
+            except Exception:
+                pass
+
+    def subscribe(self, key):
+        with self._subs_lock:
+            self._subs.add(key)
+        return self.call("sessions.messages.subscribe", {"key": key},
+                         timeout=15)
 
     def _drop_conn(self, conn):
         try:
@@ -213,6 +242,15 @@ class GatewayWS:
                 try:
                     d = json.loads(line)
                 except Exception:
+                    continue
+                if d.get("type") == "event":
+                    with self._listeners_lock:
+                        fns = list(self._listeners)
+                    for fn in fns:
+                        try:
+                            fn(d)
+                        except Exception:
+                            pass
                     continue
                 if d.get("type") != "res":
                     continue
@@ -272,6 +310,9 @@ class GatewayWS:
             self._reader = threading.Thread(target=self._reader_loop,
                                             args=(conn,), daemon=True)
             self._reader.start()
+            if self._subs:
+                threading.Thread(target=self._resubscribe_all,
+                                 daemon=True).start()
             return conn
 
     def call(self, method, params, timeout=45):
@@ -312,6 +353,16 @@ class GatewayWS:
 
 
 GATEWAY = GatewayWS()
+
+
+def add_event_listener(fn):
+    """注册网关事件回调（fn 收到整个 event 帧 dict）。"""
+    GATEWAY.add_listener(fn)
+
+
+def subscribe_session(skey):
+    """订阅一个会话的实时消息事件（chat / session.message 由网关推送）。"""
+    return GATEWAY.subscribe(skey)
 
 
 def gw_call(method, params, timeout=45):

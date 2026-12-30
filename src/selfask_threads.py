@@ -24,7 +24,8 @@ from selfask_gateway import (session_state, session_send, session_abort,
                              question_pending, question_resolve,
                              session_fork, history_count, fork_at_message,
                              rewind_at_message, history_all, _msg_text,
-                             resolve_skey, session_rows)
+                             resolve_skey, session_rows,
+                             add_event_listener, subscribe_session)
 from selfask_dingtalk import send_reply as _send_reply, check_live_health
 
 
@@ -128,6 +129,78 @@ def _progress_tag(elapsed, tag_sfx=""):
 _MONITOR_LOCK = threading.Lock()
 _MONITORS = set()
 
+# —— 实时唤醒：网关 WS 订阅会话消息事件，一有动静立刻叫醒对应线程的 monitor ——
+# 以前 monitor 只会 time.sleep(POLL_INTERVAL) 干等，终稿落盘后最多晚 3s 才转发；
+# 现在 chat(final)/session.message/lifecycle end 事件一到就唤醒，轮询只做兜底。
+_WAKE = threading.Condition()
+_DIRTY = set()
+_SUBSCRIBED = set()
+
+
+def _wake_key(skey):
+    with _WAKE:
+        _DIRTY.add(skey)
+        _WAKE.notify_all()
+
+
+def _on_gateway_event(d):
+    """网关推送的事件帧里挑出「会话有动静」的信号。"""
+    ev = (d or {}).get("event") or ""
+    data = (d or {}).get("data") or (d or {}).get("payload") or {}
+    if ev == "chat":
+        if data.get("state") not in ("final", "error", "aborted"):
+            return
+    elif ev == "session.message":
+        pass
+    elif ev == "agent":
+        if data.get("stream") != "lifecycle" or \
+                (data.get("data") or {}).get("phase") != "end":
+            return
+    else:
+        return
+    key = data.get("sessionKey") or (data.get("data") or {}).get("sessionKey")
+    if key:
+        _wake_key(key)
+
+
+try:
+    add_event_listener(_on_gateway_event)
+except Exception:
+    pass
+
+
+def _watch_session(skey):
+    """让网关把该会话的实时事件推过来（失败不影响 3s 轮询兜底）。"""
+    if not skey or skey in _SUBSCRIBED:
+        return
+    _SUBSCRIBED.add(skey)
+
+    def _run():
+        try:
+            rc, out, err = subscribe_session(skey)
+            if rc == 0:
+                log("watch: subscribed key=%s" % skey[-12:])
+            else:
+                _SUBSCRIBED.discard(skey)
+                log("watch: subscribe fail key=%s rc=%s %s"
+                    % (skey[-12:], rc, (err or out or "")[:120]))
+        except Exception as e:
+            _SUBSCRIBED.discard(skey)
+            log("watch: subscribe fail key=%s %r" % (skey[-12:], e))
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _wait_tick(skey):
+    """等下一轮：有事件就先醒，没有就按 POLL_INTERVAL 兜底。"""
+    if POLL_INTERVAL <= 0:
+        # 测试里把轮询置 0 并换成假时钟，走 sleep 保持行为可测。
+        time.sleep(POLL_INTERVAL)
+        return
+    with _WAKE:
+        if skey not in _DIRTY:
+            _WAKE.wait(POLL_INTERVAL)
+        _DIRTY.discard(skey)
+
 
 def monitor_active(conv_id, n):
     """这条线程当前有没有 monitor 在盯（同一线程只允许一个）。"""
@@ -171,8 +244,9 @@ def _monitor_thread_impl(conv_id, n, groups, skey, base_ts, started, mid=None,
     busy_seen = False
     last_report = time.time()
     cont_wait_since, last_seen_ts = 0, 0
+    _watch_session(skey)
     while True:
-        time.sleep(POLL_INTERVAL)
+        _wait_tick(skey)
         # 顺手看一眼长连接；内部节流到 60s 一次，多个 monitor 并发也安全。
         try:
             check_live_health()

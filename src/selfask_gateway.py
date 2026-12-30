@@ -46,6 +46,8 @@ INTERFACE = (
     "history_all",
     "await_reply",
     "_msg_text",
+    "add_event_listener",
+    "subscribe_session",
 )
 
 
